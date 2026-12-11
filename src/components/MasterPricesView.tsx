@@ -461,6 +461,18 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => {
+              onChange({ ...config });
+              showNotice('Semua perubahan acuan harga berhasil disimpan & diterapkan ke kalkulator.');
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            Simpan Perubahan
+          </button>
+
+          <button
+            type="button"
             onClick={onGoToCalculator}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -474,7 +486,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-violet-900 bg-violet-50/95 border border-violet-200 hover:bg-violet-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            Profil Tersimpan{savedPresets.length > 0 ? ` (${savedPresets.length})` : ''}
+            Simpan / Daftar Profil{savedPresets.length > 0 ? ` (${savedPresets.length})` : ''}
           </button>
 
           <button
