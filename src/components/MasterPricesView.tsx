@@ -40,13 +40,14 @@ export interface SheetsSyncBridge {
   isSyncing: boolean;
   syncError: string | null;
   syncMessage: string | null;
-  onSignIn: () => void;
+  onSignIn: (forceConsent?: boolean) => void;
   onSignOut: () => void;
   onConnectSpreadsheet: (urlOrId: string) => void;
   onSelectSheetTab: (sheetName: string) => void;
   onSyncNow: () => void;
   onUpdateAutoSync: (enabled: boolean, intervalMinutes: number) => void;
   onDisconnectSpreadsheet: () => void;
+  onImportCsvFile: (file: File) => void;
 }
 
 interface MasterPricesViewProps {

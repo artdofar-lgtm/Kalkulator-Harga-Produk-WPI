@@ -34,9 +34,14 @@ import {
 } from './lib/googleAuth';
 import {
   DEFAULT_SHEETS_SYNC_SETTINGS,
+  extractSheetGid,
   extractSpreadsheetId,
+  fetchPublicSheetValues,
+  fetchPublishedWebSheetValues,
   fetchSheetValues,
   fetchSpreadsheetMetadata,
+  isPublishedWebSheetUrl,
+  parseCsvTextToRows,
   parsePapersFromSheetRows,
   pickPreferredSheetTab,
   SheetsSyncSettings,
@@ -44,7 +49,9 @@ import {
 } from './lib/googleSheetsSync';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import {
+  AlertCircle,
   Calculator,
+  Check,
   Clock,
   Database,
   FileSpreadsheet,
@@ -212,23 +219,56 @@ export default function App() {
     }
   }, [sheetsSettings]);
 
+  const applySyncedPapers = (
+    rows: string[][],
+    sourceLabel: string,
+    settingsPatch: Partial<SheetsSyncSettings>,
+    silent = false
+  ) => {
+    const parsedPapers = parsePapersFromSheetRows(rows);
+    if (parsedPapers.length === 0) {
+      throw new Error(
+        `Tidak ditemukan tabel harga kertas yang valid di ${sourceLabel}. Pastikan ada kolom nama kertas beserta kolom ukuran plano (mis. 61x86, 65x100, 79x109, 90x120) atau kolom Ukuran Plano & Harga.`
+      );
+    }
+
+    setConfig((prev) => ({
+      ...prev,
+      papers: parsedPapers,
+    }));
+
+    const syncedAt = new Date().toISOString();
+    setSheetsSettings((prev) => ({
+      ...prev,
+      ...settingsPatch,
+      lastSyncedAt: syncedAt,
+      lastSyncedCount: parsedPapers.length,
+    }));
+    setSheetSyncError(null);
+    if (!silent) {
+      setSheetSyncMessage(
+        `Berhasil sinkronisasi ${parsedPapers.length} jenis kertas dari ${sourceLabel}.`
+      );
+    }
+  };
+
   const syncPapersFromSheet = async (
     spreadsheetId: string,
     sheetName: string,
     tokenOverride?: string,
-    silent = false
+    silent = false,
+    options?: {
+      spreadsheetUrl?: string;
+      sheetGid?: number | null;
+      forcePublic?: boolean;
+    }
   ) => {
     const token = tokenOverride || getAccessToken();
-    if (!token) {
-      setIsGoogleAuthenticated(false);
-      if (!silent) {
-        setSheetSyncError(
-          'Sesi Google berakhir. Silakan klik Sign in with Google untuk menyinkronkan ulang.'
-        );
-      }
-      return;
-    }
-    if (!spreadsheetId || !sheetName) return;
+    const targetUrl = options?.spreadsheetUrl ?? sheetsSettings.spreadsheetUrl;
+    const targetGid = options?.sheetGid !== undefined ? options.sheetGid : sheetsSettings.sheetGid;
+    const isPublishedUrl = isPublishedWebSheetUrl(targetUrl);
+
+    if (!isPublishedUrl && !spreadsheetId) return;
 
     setIsSyncingSheets(true);
     if (!silent) {
@@ -237,39 +277,75 @@ export default function App() {
     }
 
     try {
-      const rows = await fetchSheetValues(spreadsheetId, sheetName, token);
-      const parsedPapers = parsePapersFromSheetRows(rows);
-      if (parsedPapers.length === 0) {
-        throw new Error(
-          `Tidak ditemukan tabel harga kertas yang valid di tab "${sheetName}". Pastikan ada kolom ukuran plano (mis. 61x86, 65x100, 79x109, 90x120) dan nominal harga.`
+      if (isPublishedUrl) {
+        const rows = await fetchPublishedWebSheetValues(targetUrl);
+        applySyncedPapers(
+          rows,
+          'Google Sheets (Publikasi Web)',
+          {
+            spreadsheetUrl: targetUrl,
+            spreadsheetTitle: sheetsSettings.spreadsheetTitle || 'Spreadsheet Harga Bahan (Publik)',
+            syncMode: 'public',
+          },
+          silent
         );
+        return;
       }
 
-      setConfig((prev) => ({
-        ...prev,
-        papers: parsedPapers,
-      }));
-
-      const syncedAt = new Date().toISOString();
-      setSheetsSettings((prev) => ({
-        ...prev,
-        spreadsheetId,
-        sheetName,
-        lastSyncedAt: syncedAt,
-        lastSyncedCount: parsedPapers.length,
-      }));
-      setSheetSyncError(null);
-      if (!silent) {
-        setSheetSyncMessage(
-          `Berhasil sinkronisasi ${parsedPapers.length} jenis kertas dari tab "${sheetName}".`
+      const useOAuth = Boolean(token) && !options?.forcePublic;
+      if (useOAuth && token) {
+        let activeTab = sheetName;
+        if (!activeTab) {
+          const meta = await fetchSpreadsheetMetadata(spreadsheetId, token);
+          setAvailableSheetTabs(meta.sheets);
+          activeTab = pickPreferredSheetTab(meta.sheets, undefined, targetGid);
+        }
+        if (!activeTab) {
+          throw new Error('Spreadsheet tidak memiliki tab sheet yang dapat dibaca.');
+        }
+        const rows = await fetchSheetValues(spreadsheetId, activeTab, token);
+        applySyncedPapers(
+          rows,
+          `tab "${activeTab}"`,
+          {
+            spreadsheetId,
+            sheetName: activeTab,
+            syncMode: 'oauth',
+          },
+          silent
         );
+        return;
       }
+
+      // Direct public/shared spreadsheet mode ("Anyone with the link can view")
+      const rows = await fetchPublicSheetValues(spreadsheetId, {
+        sheetName: sheetName || undefined,
+        gid: targetGid,
+      });
+      applySyncedPapers(
+        rows,
+        sheetName ? `tab "${sheetName}" (Publik)` : 'Google Sheets (Link Publik)',
+        {
+          spreadsheetId,
+          sheetName: sheetName || '',
+          sheetGid: targetGid ?? null,
+          spreadsheetTitle: sheetsSettings.spreadsheetTitle || 'Google Spreadsheet Harga Bahan',
+          syncMode: 'public',
+        },
+        silent
+      );
     } catch (err: any) {
       if (err?.message === 'AUTH_EXPIRED') {
         clearAccessToken();
         setIsGoogleAuthenticated(false);
         setSheetSyncError(
-          'Akses Google Sheets kedaluwarsa. Klik Sign in with Google untuk menyambung kembali.'
+          'Sesi Google Sheets berakhir. Klik "Sign in with Google" untuk menyambung kembali.'
+        );
+      } else if (err?.message === 'SCOPE_INSUFFICIENT') {
+        clearAccessToken();
+        setIsGoogleAuthenticated(false);
+        setSheetSyncError(
+          'Izin baca Google Sheets belum dicentang saat login. Klik "Login Google & Beri Izin" lalu centang akses lihat Google Sheets.'
         );
       } else {
         setSheetSyncError(
@@ -282,17 +358,17 @@ export default function App() {
   };
 
   const handleConnectSpreadsheet = async (urlOrId: string, tokenOverride?: string) => {
-    const token = tokenOverride || getAccessToken();
-    if (!token) {
-      setIsGoogleAuthenticated(false);
-      setSheetSyncError('Silakan Sign in with Google terlebih dahulu.');
-      return;
-    }
+    const trimmed = (urlOrId || '').trim();
+    if (!trimmed) return;
 
-    const spreadsheetId = extractSpreadsheetId(urlOrId);
-    if (!spreadsheetId) {
+    const token = tokenOverride || getAccessToken();
+    const publishedWeb = isPublishedWebSheetUrl(trimmed);
+    const spreadsheetId = extractSpreadsheetId(trimmed);
+    const gidFromUrl = extractSheetGid(trimmed);
+
+    if (!publishedWeb && !spreadsheetId) {
       setSheetSyncError(
-        'Link atau ID Google Spreadsheet tidak valid. Tempel link penuh dari Google Sheets.'
+        'Link atau ID Google Spreadsheet tidak valid. Tempel link penuh dari Google Sheets (https://docs.google.com/spreadsheets/d/...).'
       );
       return;
     }
@@ -302,31 +378,89 @@ export default function App() {
     setSheetSyncMessage(null);
 
     try {
-      const meta = await fetchSpreadsheetMetadata(spreadsheetId, token);
-      if (meta.sheets.length === 0) {
-        throw new Error('Spreadsheet tidak memiliki tab sheet.');
+      if (publishedWeb) {
+        setAvailableSheetTabs([]);
+        setSheetsSettings((prev) => ({
+          ...prev,
+          spreadsheetUrl: trimmed,
+          spreadsheetId: '',
+          spreadsheetTitle: 'Spreadsheet Harga Bahan (Publikasi Web)',
+          sheetName: '',
+          sheetGid: gidFromUrl,
+          syncMode: 'public',
+        }));
+        await syncPapersFromSheet('', '', undefined, false, {
+          spreadsheetUrl: trimmed,
+          sheetGid: gidFromUrl,
+          forcePublic: true,
+        });
+        return;
       }
-      setAvailableSheetTabs(meta.sheets);
-      const chosenTab = pickPreferredSheetTab(
-        meta.sheets,
-        sheetsSettings.spreadsheetId === spreadsheetId ? sheetsSettings.sheetName : undefined
-      );
 
-      setSheetsSettings((prev) => ({
-        ...prev,
-        spreadsheetUrl: urlOrId,
-        spreadsheetId,
-        spreadsheetTitle: meta.title,
-        sheetName: chosenTab,
-      }));
+      if (token && spreadsheetId) {
+        const meta = await fetchSpreadsheetMetadata(spreadsheetId, token);
+        if (meta.sheets.length === 0) {
+          throw new Error('Spreadsheet tidak memiliki tab sheet.');
+        }
+        setAvailableSheetTabs(meta.sheets);
+        const chosenTab = pickPreferredSheetTab(
+          meta.sheets,
+          sheetsSettings.spreadsheetId === spreadsheetId ? sheetsSettings.sheetName : undefined,
+          gidFromUrl
+        );
 
-      await syncPapersFromSheet(spreadsheetId, chosenTab, token, false);
+        setSheetsSettings((prev) => ({
+          ...prev,
+          spreadsheetUrl: trimmed,
+          spreadsheetId,
+          spreadsheetTitle: meta.title,
+          sheetName: chosenTab,
+          sheetGid: gidFromUrl,
+          syncMode: 'oauth',
+        }));
+
+        await syncPapersFromSheet(spreadsheetId, chosenTab, token, false, {
+          spreadsheetUrl: trimmed,
+          sheetGid: gidFromUrl,
+        });
+        return;
+      }
+
+      // Not signed in: connect directly via public/shared sheet link
+      if (spreadsheetId) {
+        setAvailableSheetTabs([]);
+        const sameSheet = sheetsSettings.spreadsheetId === spreadsheetId;
+        const tabToUse = gidFromUrl !== null ? '' : sameSheet ? sheetsSettings.sheetName : '';
+        setSheetsSettings((prev) => ({
+          ...prev,
+          spreadsheetUrl: trimmed,
+          spreadsheetId,
+          spreadsheetTitle: sameSheet
+            ? prev.spreadsheetTitle || 'Google Spreadsheet Harga Bahan'
+            : 'Google Spreadsheet Harga Bahan',
+          sheetName: tabToUse,
+          sheetGid: gidFromUrl,
+          syncMode: 'public',
+        }));
+
+        await syncPapersFromSheet(spreadsheetId, tabToUse, undefined, false, {
+          spreadsheetUrl: trimmed,
+          sheetGid: gidFromUrl,
+          forcePublic: true,
+        });
+      }
     } catch (err: any) {
       if (err?.message === 'AUTH_EXPIRED') {
         clearAccessToken();
         setIsGoogleAuthenticated(false);
         setSheetSyncError(
-          'Akses Google Sheets kedaluwarsa. Klik Sign in with Google untuk menyambung kembali.'
+          'Sesi Google Sheets berakhir. Klik "Sign in with Google" untuk menyambung kembali.'
+        );
+      } else if (err?.message === 'SCOPE_INSUFFICIENT') {
+        clearAccessToken();
+        setIsGoogleAuthenticated(false);
+        setSheetSyncError(
+          'Izin baca Google Sheets belum dicentang saat login. Klik "Login Google & Beri Izin" lalu centang akses lihat Google Sheets.'
         );
       } else {
         setSheetSyncError(err?.message || 'Gagal membaca Google Spreadsheet.');
@@ -336,17 +470,17 @@ export default function App() {
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (forceConsent = false) => {
     setIsSigningInGoogle(true);
     setSheetSyncError(null);
     setSheetSyncMessage(null);
     try {
-      const { user, accessToken } = await googleSignIn();
+      const { user, accessToken } = await googleSignIn(forceConsent);
       setGoogleUser(user);
       setIsGoogleAuthenticated(true);
 
       // Immediately refresh tabs & sync if a spreadsheet was already linked
-      if (sheetsSettings.spreadsheetId) {
+      if (sheetsSettings.spreadsheetId || sheetsSettings.spreadsheetUrl) {
         await handleConnectSpreadsheet(
           sheetsSettings.spreadsheetUrl || sheetsSettings.spreadsheetId,
           accessToken
@@ -377,8 +511,11 @@ export default function App() {
 
   const handleSelectSheetTab = async (nextTab: string) => {
     setSheetsSettings((prev) => ({ ...prev, sheetName: nextTab }));
-    if (sheetsSettings.spreadsheetId && nextTab) {
-      await syncPapersFromSheet(sheetsSettings.spreadsheetId, nextTab, undefined, false);
+    if (sheetsSettings.spreadsheetId) {
+      await syncPapersFromSheet(sheetsSettings.spreadsheetId, nextTab, undefined, false, {
+        spreadsheetUrl: sheetsSettings.spreadsheetUrl,
+        sheetGid: nextTab ? null : sheetsSettings.sheetGid,
+      });
     }
   };
 
@@ -397,14 +534,42 @@ export default function App() {
     setSheetSyncMessage('Tautan Google Spreadsheet diputus. Data bahan terakhir tetap tersimpan lokal.');
   };
 
+  const handleImportCsvFile = (file: File) => {
+    setSheetSyncError(null);
+    setSheetSyncMessage(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = String(reader.result || '');
+        const rows = parseCsvTextToRows(text);
+        applySyncedPapers(
+          rows,
+          `file "${file.name}"`,
+          {
+            spreadsheetTitle: file.name,
+          },
+          false
+        );
+      } catch (err: any) {
+        setSheetSyncError(err?.message || 'Gagal mengimpor data bahan dari file CSV.');
+      }
+    };
+    reader.onerror = () => {
+      setSheetSyncError('Gagal membaca file CSV dari perangkat Anda.');
+    };
+    reader.readAsText(file);
+  };
+
   // Automatic periodic sync + auto-refresh when user returns from editing Google Sheets
   useEffect(() => {
-    if (
-      !isGoogleAuthenticated ||
-      !sheetsSettings.autoSyncEnabled ||
-      !sheetsSettings.spreadsheetId ||
-      !sheetsSettings.sheetName
-    ) {
+    const hasLinkedSheet = Boolean(sheetsSettings.spreadsheetId || sheetsSettings.spreadsheetUrl);
+    const canAutoSync =
+      hasLinkedSheet &&
+      sheetsSettings.autoSyncEnabled &&
+      ((isGoogleAuthenticated && Boolean(sheetsSettings.sheetName)) ||
+        sheetsSettings.syncMode === 'public');
+
+    if (!canAutoSync) {
       return;
     }
 
@@ -443,7 +608,10 @@ export default function App() {
     sheetsSettings.autoSyncEnabled,
     sheetsSettings.autoSyncIntervalMinutes,
     sheetsSettings.spreadsheetId,
+    sheetsSettings.spreadsheetUrl,
     sheetsSettings.sheetName,
+    sheetsSettings.sheetGid,
+    sheetsSettings.syncMode,
     sheetsSettings.lastSyncedAt,
   ]);
 
@@ -507,19 +675,24 @@ export default function App() {
     }
   }, [config.machines, input.machineId]);
 
-  // Ensure input.paperId falls back cleanly if synced spreadsheet removes the selected paper
+  // Ensure input.paperId, innerPaperId, and planoVariantId fall back cleanly after spreadsheet sync
   useEffect(() => {
-    if (
-      config.papers.length > 0 &&
-      !config.papers.some((p) => p.id === input.paperId)
-    ) {
+    if (config.papers.length === 0) return;
+    const selectedPaper = config.papers.find((p) => p.id === input.paperId);
+    const hasInnerPaper = config.papers.some((p) => p.id === input.innerPaperId);
+    const hasPlanoVariant =
+      input.planoVariantId === 'auto' ||
+      Boolean(selectedPaper?.variants.some((v) => v.id === input.planoVariantId));
+
+    if (!selectedPaper || !hasInnerPaper || !hasPlanoVariant) {
       setInput((prev) => ({
         ...prev,
-        paperId: config.papers[0].id,
-        planoVariantId: 'auto',
+        paperId: selectedPaper ? prev.paperId : config.papers[0].id,
+        innerPaperId: hasInnerPaper ? prev.innerPaperId : config.papers[0].id,
+        planoVariantId: selectedPaper && hasPlanoVariant ? prev.planoVariantId : 'auto',
       }));
     }
-  }, [config.papers, input.paperId]);
+  }, [config.papers, input.paperId, input.innerPaperId, input.planoVariantId]);
 
   const handleSaveEstimate = () => {
     if (!result.valid || !result.selectedPaper || !result.selectedPlano || !result.selectedMachine) {
@@ -796,9 +969,8 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {isGoogleAuthenticated &&
-                sheetsSettings.spreadsheetId &&
-                sheetsSettings.sheetName ? (
+                {(sheetsSettings.spreadsheetId || sheetsSettings.spreadsheetUrl) &&
+                (isGoogleAuthenticated || sheetsSettings.syncMode === 'public') ? (
                   <button
                     type="button"
                     onClick={() =>
@@ -810,7 +982,9 @@ export default function App() {
                       )
                     }
                     disabled={isSyncingSheets}
-                    title={`Sumber: ${sheetsSettings.spreadsheetTitle} (${sheetsSettings.sheetName})`}
+                    title={`Sumber: ${sheetsSettings.spreadsheetTitle || sheetsSettings.spreadsheetId}${
+                      sheetsSettings.sheetName ? ` (${sheetsSettings.sheetName})` : ''
+                    }`}
                     className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-emerald-900 bg-emerald-50/95 border border-emerald-300 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw
@@ -818,18 +992,20 @@ export default function App() {
                     />
                     {isSyncingSheets ? 'Menyinkronkan...' : 'Sync Bahan Sheets'}
                   </button>
-                ) : isGoogleAuthenticated ? (
+                ) : (
                   <button
                     type="button"
                     onClick={() => handleOpenMasterTab('papers')}
                     className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-teal-900 bg-teal-50/95 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                    Hubungkan Google Sheets
+                    Sinkronisasi Bahan
                   </button>
-                ) : (
+                )}
+
+                {!isGoogleAuthenticated && (
                   <GoogleSignInButton
-                    onClick={handleGoogleSignIn}
+                    onClick={() => handleGoogleSignIn(false)}
                     disabled={isSigningInGoogle}
                     label={isSigningInGoogle ? 'Menghubungkan...' : 'Sign in with Google'}
                     compact
@@ -837,6 +1013,48 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {/* Inline Sync Feedback on Calculator Page (so errors/successes are never hidden) */}
+            {(sheetSyncError || sheetSyncMessage) && (
+              <div
+                className={`no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border text-xs ${
+                  sheetSyncError
+                    ? 'bg-rose-50/95 border-rose-200 text-rose-900'
+                    : 'bg-emerald-50/95 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  {sheetSyncError ? (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  ) : (
+                    <Check className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  )}
+                  <span>{sheetSyncError || sheetSyncMessage}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {sheetSyncError && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenMasterTab('papers')}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-rose-300 text-rose-900 hover:bg-rose-100 rounded-md cursor-pointer whitespace-nowrap"
+                    >
+                      Buka Pengaturan Sync
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSheetSyncError(null);
+                      setSheetSyncMessage(null);
+                    }}
+                    aria-label="Tutup pesan sinkronisasi"
+                    className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.42fr)_minmax(440px,1fr)] gap-3.5 items-start">
               <div className="min-w-0">
@@ -960,6 +1178,7 @@ export default function App() {
                   ),
                 onUpdateAutoSync: handleUpdateAutoSync,
                 onDisconnectSpreadsheet: handleDisconnectSpreadsheet,
+                onImportCsvFile: handleImportCsvFile,
               }}
             />
           )}

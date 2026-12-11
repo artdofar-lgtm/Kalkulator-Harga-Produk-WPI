@@ -15,11 +15,16 @@ export const WORKSPACE_SCOPES = [
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of WORKSPACE_SCOPES) {
-  provider.addScope(scope);
+function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
+  const p = new GoogleAuthProvider();
+  for (const scope of WORKSPACE_SCOPES) {
+    p.addScope(scope);
+  }
+  p.setCustomParameters({
+    prompt: forceConsent ? 'consent select_account' : 'select_account',
+  });
+  return p;
 }
-provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
 // Access token is cached strictly in memory (never in localStorage/sessionStorage).
@@ -44,21 +49,49 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (): Promise<{
+export function formatFirebaseAuthError(error: any): string {
+  const code = String(error?.code || '');
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini, atau gunakan sinkronisasi langsung dengan link Spreadsheet yang dibagikan publik.';
+    case 'auth/popup-closed-by-user':
+      return 'Jendela login Google ditutup sebelum selesai.';
+    case 'auth/cancelled-popup-request':
+      return 'Permintaan login sebelumnya dibatalkan. Silakan klik Sign in with Google sekali lagi.';
+    case 'auth/unauthorized-domain':
+      return 'Domain aplikasi belum terdaftar di Firebase Auth. Anda tetap bisa menyinkronkan Spreadsheet publik (akses "Siapa saja yang memiliki link dapat melihat") langsung dengan menempelkan link di menu Acuan Harga → Bahan / Kertas.';
+    case 'auth/network-request-failed':
+      return 'Koneksi internet terputus saat menghubungi Google. Periksa jaringan lalu coba lagi.';
+    case 'auth/operation-not-allowed':
+      return 'Metode login Google belum aktif pada proyek Firebase. Gunakan link Spreadsheet publik atau impor CSV di menu Bahan / Kertas.';
+    default:
+      return error?.message || 'Gagal masuk dengan akun Google.';
+  }
+}
+
+export const googleSignIn = async (
+  forceConsent = false
+): Promise<{
   user: User;
   accessToken: string;
 }> => {
   try {
     isSigningIn = true;
+    const provider = createGoogleProvider(forceConsent);
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
-        'Gagal mendapatkan akses Google Sheets. Pastikan izin membaca spreadsheet disetujui.'
+        'Gagal mendapatkan token akses Google Sheets. Pastikan izin baca Google Sheets dicentang saat login.'
       );
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (error: any) {
+    if (error?.code === 'auth/popup-closed-by-user') {
+      throw error;
+    }
+    throw new Error(formatFirebaseAuthError(error));
   } finally {
     isSigningIn = false;
   }
