@@ -28,12 +28,48 @@ export const MASTER_CONFIG_COLLECTION = 'app_config';
 export const MASTER_CONFIG_DOC_ID = 'master_prices';
 export const MASTER_PRESETS_COLLECTION = 'master_presets';
 export const ADMINS_COLLECTION = 'admins';
+export const ADMIN_EMAILS_COLLECTION = 'admin_emails';
 
 export interface CloudMasterSnapshot {
   config: MasterPriceConfig;
   version: number;
   updatedByName: string;
   updatedAtIso: string | null;
+}
+
+export interface AdminEmailRecord {
+  email: string;
+  label: string;
+  createdAtIso: string | null;
+}
+
+const VALID_EMAIL_REGEX = /^[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+
+export function normalizeEmailKey(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function isValidEmailAddress(raw: string): boolean {
+  const clean = normalizeEmailKey(raw);
+  return clean.length >= 5 && clean.length <= 120 && VALID_EMAIL_REGEX.test(clean);
+}
+
+export function formatCloudErrorMessage(error: unknown, userEmail?: string | null): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    if (userEmail) {
+      return `Akun ${userEmail} belum memiliki izin Admin/Editor Cloud. Masuk dengan akun Admin utama (${BOOTSTRAPPED_ADMIN_EMAIL}) atau minta Admin menambahkan email Anda di menu Acuan Harga → 10. Simpan & Daftar Acuan.`;
+    }
+    return `Akses tulis ke Cloud ditolak. Pastikan Anda masuk dengan akun Admin (${BOOTSTRAPPED_ADMIN_EMAIL}) atau email Tim Editor yang terdaftar.`;
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
+    return 'Koneksi internet ke database Cloud terputus. Periksa jaringan lalu klik Simpan & Terapkan ke Semua User lagi.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Batas kuota harian database Cloud sedang penuh. Coba lagi beberapa saat nanti.';
+  }
+  return 'Gagal menyimpan perubahan ke Cloud. Pastikan koneksi stabil dan Anda masuk dengan akun Admin/Editor.';
 }
 
 export class CloudVersionConflictError extends Error {
@@ -217,13 +253,45 @@ export function normalizeCloudMasterConfig(data: Record<string, any>): MasterPri
 
 export async function checkIsCloudAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+  const emailLower = user.email ? normalizeEmailKey(user.email) : '';
+  if (emailLower === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
     return true;
   }
-  const path = `${ADMINS_COLLECTION}/${user.uid}`;
+
+  // Check UID admin registry first
   try {
-    const snap = await getDoc(doc(db, ADMINS_COLLECTION, user.uid));
-    return snap.exists();
+    const uidSnap = await getDoc(doc(db, ADMINS_COLLECTION, user.uid));
+    if (uidSnap.exists()) return true;
+  } catch {
+    // Non-fatal: continue to check email allowlist
+  }
+
+  // Check team editor email allowlist (/admin_emails/{email})
+  if (emailLower && isValidEmailAddress(emailLower)) {
+    const emailPath = `${ADMIN_EMAILS_COLLECTION}/${emailLower}`;
+    try {
+      const emailSnap = await getDoc(doc(db, ADMIN_EMAILS_COLLECTION, emailLower));
+      return emailSnap.exists();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, emailPath);
+    }
+  }
+
+  return false;
+}
+
+export async function fetchLatestCloudMasterConfig(): Promise<CloudMasterSnapshot | null> {
+  const path = `${MASTER_CONFIG_COLLECTION}/${MASTER_CONFIG_DOC_ID}`;
+  try {
+    const snap = await getDoc(doc(db, MASTER_CONFIG_COLLECTION, MASTER_CONFIG_DOC_ID));
+    if (!snap.exists()) return null;
+    const data = snap.data() || {};
+    return {
+      config: normalizeCloudMasterConfig(data),
+      version: Math.max(1, Math.round(safeNumber(data.version, 1))),
+      updatedByName: clampString(data.updatedByName, 120, 'Admin'),
+      updatedAtIso: timestampToIso(data.updatedAt),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -446,6 +514,88 @@ export async function deleteCloudPreset(presetId: string): Promise<void> {
   const path = `${MASTER_PRESETS_COLLECTION}/${presetId}`;
   try {
     await deleteDoc(doc(db, MASTER_PRESETS_COLLECTION, presetId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeAdminEmails(
+  onEmails: (records: AdminEmailRecord[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const path = ADMIN_EMAILS_COLLECTION;
+  const q = query(
+    collection(db, ADMIN_EMAILS_COLLECTION),
+    where('role', '==', 'admin'),
+    limit(50)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: AdminEmailRecord[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data() || {};
+        return {
+          email: clampString(d.email || docSnap.id, 120),
+          label: clampString(d.label, 120),
+          createdAtIso: timestampToIso(d.createdAt),
+        };
+      });
+      list.sort((a, b) => a.email.localeCompare(b.email));
+      onEmails(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function addAdminEmail(
+  rawEmail: string,
+  rawLabel: string,
+  user: User
+): Promise<string> {
+  const email = normalizeEmailKey(rawEmail);
+  if (!isValidEmailAddress(email)) {
+    throw new Error('Format alamat email Google tidak valid (contoh: tim.admin@gmail.com).');
+  }
+  if (email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    throw new Error(`${BOOTSTRAPPED_ADMIN_EMAIL} sudah terdaftar permanen sebagai Admin Utama.`);
+  }
+
+  const path = `${ADMIN_EMAILS_COLLECTION}/${email}`;
+  const ref = doc(db, ADMIN_EMAILS_COLLECTION, email);
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      throw new Error(`Email ${email} sudah terdaftar sebagai Tim Editor Cloud.`);
+    }
+    await setDoc(ref, {
+      email,
+      label: clampString(rawLabel.trim() || 'Tim Editor', 120),
+      role: 'admin',
+      grantedByUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
+    return email;
+  } catch (error: any) {
+    if (error instanceof Error && error.message.includes('sudah terdaftar')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeAdminEmail(rawEmail: string): Promise<void> {
+  const email = normalizeEmailKey(rawEmail);
+  const path = `${ADMIN_EMAILS_COLLECTION}/${email}`;
+  try {
+    await deleteDoc(doc(db, ADMIN_EMAILS_COLLECTION, email));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

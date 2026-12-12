@@ -19,6 +19,11 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailKey(email) {
+      return email is string && email.size() >= 5 && email.size() <= 120 &&
+        email.matches('^[a-z0-9._\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -28,12 +33,20 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'artdofar@gmail.com';
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'artdofar@gmail.com';
     }
 
     function isAdmin() {
       return isBootstrappedAdmin() || (
-        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isVerifiedUser() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (
+            request.auth.token.email is string &&
+            exists(/databases/$(database)/documents/admin_emails/$(request.auth.token.email.lower()))
+          )
+        )
       );
     }
 
@@ -115,6 +128,20 @@ service cloud.firestore {
         data.createdAt == request.time;
     }
 
+    function isValidAdminEmailDoc(data, emailId) {
+      return data is map &&
+        data.keys().hasAll(['email', 'label', 'role', 'grantedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'label', 'role', 'grantedByUid', 'createdAt']) &&
+        isValidEmailKey(data.email) &&
+        data.email == emailId &&
+        data.label is string && data.label.size() <= 120 &&
+        data.role is string && data.role == 'admin' &&
+        isValidId(data.grantedByUid) &&
+        data.grantedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
     // 1. Shared Master Price Config singleton: /app_config/master_prices
     match /app_config/{configId} {
       // Public read of the singleton master price catalog so all shared-link users stay in sync
@@ -175,13 +202,25 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(presetId) && isAdmin();
     }
 
-    // 3. Admin Role Registry: /admins/{adminUid}
+    // 3. Admin Role Registry (UID): /admins/{adminUid}
     match /admins/{adminUid} {
       allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
       allow list: if false;
       allow create: if isVerifiedUser() && isValidId(adminUid) && isValidAdminDoc(incoming()) && isAdmin();
       allow update: if false;
       allow delete: if isVerifiedUser() && isValidId(adminUid) && isAdmin();
+    }
+
+    // 4. Admin / Team Editor Allowlist (by verified email): /admin_emails/{emailId}
+    match /admin_emails/{emailId} {
+      allow get: if isVerifiedUser() && isValidEmailKey(emailId) && (
+        (request.auth.token.email is string && request.auth.token.email.lower() == emailId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && isAdmin() && existing().role == 'admin';
+      allow create: if isVerifiedUser() && isValidEmailKey(emailId) && isValidAdminEmailDoc(incoming(), emailId) && isAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidEmailKey(emailId) && isAdmin();
     }
   }
 }

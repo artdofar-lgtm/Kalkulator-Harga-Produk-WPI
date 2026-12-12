@@ -27,6 +27,7 @@ import { HistoryView } from './components/HistoryView';
 import { User } from 'firebase/auth';
 import {
   clearAccessToken,
+  cloudSignIn,
   getAccessToken,
   googleSignIn,
   initAuth,
@@ -48,12 +49,19 @@ import {
   SheetTabInfo,
 } from './lib/googleSheetsSync';
 import {
+  addAdminEmail,
+  AdminEmailRecord,
+  BOOTSTRAPPED_ADMIN_EMAIL,
   checkIsCloudAdmin,
   CloudMasterSnapshot,
   CloudVersionConflictError,
   createCloudPreset,
   deleteCloudPreset,
+  fetchLatestCloudMasterConfig,
+  formatCloudErrorMessage,
   publishMasterConfigToCloud,
+  removeAdminEmail,
+  subscribeAdminEmails,
   subscribeCloudMasterConfig,
   subscribeCloudPresets,
   updateCloudPreset,
@@ -92,13 +100,22 @@ function loadMasterConfig(): MasterPriceConfig {
     let machines = parsed.machines?.length
       ? parsed.machines
       : DEFAULT_MASTER_CONFIG.machines;
-    // Gently prepend Oliver 66 (46x64) if user still has the original 4 default machines
-    const hasOliver66 = machines.some((m) => m.id === 'oliver-66');
-    const isOldDefaultSet =
-      machines.length === 4 &&
-      machines.every((m) => ['gto-52', 'sm-52', 'sm-74', 'sm-102'].includes(m.id));
-    if (!hasOliver66 && isOldDefaultSet) {
-      machines = [DEFAULT_MASTER_CONFIG.machines[0], ...machines];
+    // Upgrade legacy untouched 4/5-machine default set to current company standard (Oliver 66 only)
+    const legacyIds = ['oliver-66', 'gto-52', 'sm-52', 'sm-74', 'sm-102'];
+    const isLegacyMultiDefault =
+      machines.length >= 4 &&
+      machines.every((m) => legacyIds.includes(m.id));
+    if (isLegacyMultiDefault) {
+      const existingOliver = machines.find((m) => m.id === 'oliver-66');
+      const isUntouchedOldOliver =
+        existingOliver &&
+        existingOliver.basePrintCost === 400000 &&
+        existingOliver.baseRuns === 1500 &&
+        existingOliver.extraRunCostPer1000 === 100000;
+      machines =
+        existingOliver && !isUntouchedOldOliver
+          ? [existingOliver]
+          : DEFAULT_MASTER_CONFIG.machines;
     }
     const mergedFinishing = {
       ...DEFAULT_MASTER_CONFIG.finishing,
@@ -199,6 +216,8 @@ export default function App() {
   // Persistent Firebase Auth user (Cloud Sync & Admin access)
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isCloudAdmin, setIsCloudAdmin] = useState(false);
+  const [isSigningInCloud, setIsSigningInCloud] = useState(false);
+  const [adminEmails, setAdminEmails] = useState<AdminEmailRecord[]>([]);
 
   // Shared Cloud Firestore state for Acuan Harga & Presets (isolated from per-user Calculator inputs!)
   const [cloudInitialized, setCloudInitialized] = useState(false);
@@ -212,11 +231,24 @@ export default function App() {
     useState<CloudMasterSnapshot | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudMessage, setCloudMessage] = useState<string | null>(null);
+  const [liveBroadcastNotice, setLiveBroadcastNotice] = useState<string | null>(null);
 
   const hasUnsavedCloudChangesRef = useRef(false);
+  const lastSyncedCloudConfigRef = useRef<MasterPriceConfig | null>(null);
+  const lastKnownCloudVersionRef = useRef<number | null>(null);
+  const lastOwnPublishedVersionRef = useRef<number | null>(null);
+  const cloudPresetsLoadedRef = useRef(false);
+
   useEffect(() => {
     hasUnsavedCloudChangesRef.current = hasUnsavedCloudChanges;
   }, [hasUnsavedCloudChanges]);
+
+  // Auto-dismiss live broadcast notice after 6 seconds
+  useEffect(() => {
+    if (!liveBroadcastNotice) return;
+    const timer = window.setTimeout(() => setLiveBroadcastNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [liveBroadcastNotice]);
 
   // Google Sheets live sync state (Sheets OAuth access token stays strictly in memory via googleAuth.ts)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -249,11 +281,12 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Resolve Admin privileges whenever Firebase user changes
+  // Resolve Admin / Team Editor privileges whenever Firebase user changes
   useEffect(() => {
     let active = true;
     if (!firebaseUser) {
       setIsCloudAdmin(false);
+      setAdminEmails([]);
       return;
     }
     checkIsCloudAdmin(firebaseUser)
@@ -268,10 +301,31 @@ export default function App() {
     };
   }, [firebaseUser]);
 
+  // Subscribe to Team Editor email allowlist ONLY when verified Admin/Editor is signed in
+  useEffect(() => {
+    if (!firebaseUser || !isCloudAdmin) {
+      setAdminEmails([]);
+      return;
+    }
+    const unsub = subscribeAdminEmails(
+      (records) => {
+        setAdminEmails(records);
+      },
+      () => {
+        // Non-fatal: keep empty or prior list if network drops
+      }
+    );
+    return () => unsub();
+  }, [firebaseUser, isCloudAdmin]);
+
   // Real-time subscription to shared Cloud Acuan Harga (/app_config/master_prices)
   useEffect(() => {
     const unsub = subscribeCloudMasterConfig(
       (snap) => {
+        const prevVersion = lastKnownCloudVersionRef.current;
+        lastSyncedCloudConfigRef.current = snap.config;
+        lastKnownCloudVersionRef.current = snap.version;
+
         setCloudInitialized(true);
         setCloudVersion(snap.version);
         setCloudUpdatedBy(snap.updatedByName);
@@ -285,11 +339,21 @@ export default function App() {
           setConfig(snap.config);
           setPendingRemoteSnapshot(null);
           setCloudConflictMessage(null);
+          if (
+            prevVersion !== null &&
+            snap.version > prevVersion &&
+            lastOwnPublishedVersionRef.current !== snap.version
+          ) {
+            setLiveBroadcastNotice(
+              `Acuan Harga diperbarui oleh ${snap.updatedByName} (Versi #${snap.version}) dan otomatis diterapkan ke sistem Anda.`
+            );
+          }
         }
       },
       () => {
         setCloudInitialized(false);
         setCloudVersion(null);
+        lastKnownCloudVersionRef.current = null;
       },
       () => {
         setCloudError(
@@ -304,7 +368,8 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeCloudPresets(
       (presets) => {
-        if (presets.length > 0) {
+        if (presets.length > 0 || cloudPresetsLoadedRef.current) {
+          cloudPresetsLoadedRef.current = true;
           setSavedMasterPresets(presets);
         }
       },
@@ -317,13 +382,25 @@ export default function App() {
 
   const handlePublishConfigToCloud = async (
     forceOverwrite = false,
-    configOverride?: MasterPriceConfig
+    configOverride?: MasterPriceConfig,
+    userOverride?: User,
+    isAdminOverride?: boolean
   ) => {
-    if (!firebaseUser || !isCloudAdmin) {
+    const activeUser = userOverride ?? firebaseUser;
+    const activeIsAdmin = isAdminOverride ?? isCloudAdmin;
+
+    if (!activeUser) {
       setCloudError(
-        'Masuk dengan akun Admin Google terlebih dahulu untuk mempublikasikan Acuan Harga ke Cloud.'
+        'Masuk dengan akun Google Admin/Editor terlebih dahulu untuk menerapkan Acuan Harga ke semua user.'
       );
-      return;
+      return false;
+    }
+
+    if (!activeIsAdmin) {
+      setCloudError(
+        `Akun ${activeUser.email || 'ini'} belum terdaftar sebagai Admin/Editor Cloud. Masuk dengan akun Admin utama (${BOOTSTRAPPED_ADMIN_EMAIL}) atau minta Admin menambahkan email Anda di menu Acuan Harga → 10. Simpan & Daftar Acuan.`
+      );
+      return false;
     }
 
     const targetConfig = configOverride || config;
@@ -335,10 +412,13 @@ export default function App() {
     try {
       const saved = await publishMasterConfigToCloud(
         targetConfig,
-        firebaseUser,
+        activeUser,
         cloudVersion,
         forceOverwrite
       );
+      lastOwnPublishedVersionRef.current = saved.version;
+      lastSyncedCloudConfigRef.current = saved.config;
+      lastKnownCloudVersionRef.current = saved.version;
       setConfig(saved.config);
       setCloudInitialized(true);
       setCloudVersion(saved.version);
@@ -347,8 +427,9 @@ export default function App() {
       setHasUnsavedCloudChanges(false);
       setPendingRemoteSnapshot(null);
       setCloudMessage(
-        `Acuan Harga (Versi #${saved.version}) berhasil disimpan ke Cloud & langsung diterapkan ke semua perangkat.`
+        'Berhasil! Semua perubahan Acuan Harga telah disimpan & langsung diterapkan ke seluruh user.'
       );
+      return true;
     } catch (err: any) {
       if (err instanceof CloudVersionConflictError) {
         setCloudConflictMessage(err.message);
@@ -359,17 +440,113 @@ export default function App() {
           updatedAtIso: err.updatedAtIso,
         });
       } else {
-        setCloudError(
-          'Gagal menyimpan Acuan Harga ke Cloud. Pastikan koneksi internet stabil dan Anda login dengan akun Admin.'
-        );
+        setCloudError(formatCloudErrorMessage(err, activeUser.email));
       }
+      return false;
     } finally {
       setIsSavingCloud(false);
     }
   };
 
+  /**
+   * 1-click Google Sign-In dedicated to Cloud Sync / Admin publishing (no Sheets OAuth scope).
+   */
+  const handleCloudSignIn = async (autoPublishAfterLogin = false, forceOverwrite = false) => {
+    setIsSigningInCloud(true);
+    setCloudError(null);
+    setCloudMessage(null);
+    try {
+      const user = await cloudSignIn();
+      setFirebaseUser(user);
+      const adminOk = await checkIsCloudAdmin(user).catch(() => false);
+      setIsCloudAdmin(adminOk);
+
+      if (!adminOk) {
+        setCloudError(
+          `Berhasil masuk sebagai ${user.email}, namun akun ini belum terdaftar sebagai Admin/Editor Cloud. Masuk dengan akun Admin (${BOOTSTRAPPED_ADMIN_EMAIL}) atau minta Admin menambahkan email Anda di Tab 10 → Tim Editor Cloud.`
+        );
+        return false;
+      }
+
+      if (autoPublishAfterLogin || !cloudInitialized) {
+        return await handlePublishConfigToCloud(forceOverwrite, config, user, true);
+      }
+
+      setCloudMessage(
+        `Masuk sebagai Admin/Editor (${user.email}). Setiap perubahan yang Anda simpan akan langsung diterapkan ke semua user.`
+      );
+      return true;
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        setCloudError(err?.message || 'Gagal masuk dengan akun Google.');
+      }
+      return false;
+    } finally {
+      setIsSigningInCloud(false);
+    }
+  };
+
+  /**
+   * Unified 1-click "Simpan & Terapkan ke Semua User" action:
+   * - If not signed in yet, opens 1-click Google login and immediately publishes upon confirmation.
+   * - If signed in as Admin/Editor, immediately runs atomic Cloud transaction and broadcasts live.
+   */
+  const handleSaveAndApplyToAllUsers = async (forceOverwrite = false) => {
+    if (!firebaseUser) {
+      await handleCloudSignIn(true, forceOverwrite);
+      return;
+    }
+    if (!isCloudAdmin) {
+      // Re-verify live in case Admin just added this user's email
+      const verifiedNow = await checkIsCloudAdmin(firebaseUser).catch(() => false);
+      setIsCloudAdmin(verifiedNow);
+      if (!verifiedNow) {
+        setCloudError(
+          `Akun ${firebaseUser.email || 'Anda'} belum memiliki izin Admin/Editor Cloud. Masuk dengan akun Admin (${BOOTSTRAPPED_ADMIN_EMAIL}) atau minta Admin menambahkan email Anda di Tab 10 → Tim Editor Cloud.`
+        );
+        return;
+      }
+      await handlePublishConfigToCloud(forceOverwrite, config, firebaseUser, true);
+      return;
+    }
+    await handlePublishConfigToCloud(forceOverwrite);
+  };
+
+  const handleDiscardLocalChanges = async () => {
+    setCloudError(null);
+    setCloudConflictMessage(null);
+    if (lastSyncedCloudConfigRef.current) {
+      setConfig(lastSyncedCloudConfigRef.current);
+      setHasUnsavedCloudChanges(false);
+      setPendingRemoteSnapshot(null);
+      setCloudMessage(
+        'Perubahan belum disimpan dibatalkan. Data dikembalikan ke acuan Cloud terbaru.'
+      );
+      return;
+    }
+    try {
+      const latest = await fetchLatestCloudMasterConfig();
+      if (latest) {
+        lastSyncedCloudConfigRef.current = latest.config;
+        lastKnownCloudVersionRef.current = latest.version;
+        setConfig(latest.config);
+        setCloudInitialized(true);
+        setCloudVersion(latest.version);
+        setCloudUpdatedBy(latest.updatedByName);
+        setCloudUpdatedAt(latest.updatedAtIso);
+        setHasUnsavedCloudChanges(false);
+        setPendingRemoteSnapshot(null);
+        setCloudMessage('Acuan Harga berhasil dimuat ulang dari Cloud terbaru.');
+      }
+    } catch (err) {
+      setCloudError(formatCloudErrorMessage(err, firebaseUser?.email));
+    }
+  };
+
   const handleAcceptLatestCloud = () => {
     if (!pendingRemoteSnapshot) return;
+    lastSyncedCloudConfigRef.current = pendingRemoteSnapshot.config;
+    lastKnownCloudVersionRef.current = pendingRemoteSnapshot.version;
     setConfig(pendingRemoteSnapshot.config);
     setCloudVersion(pendingRemoteSnapshot.version);
     setCloudUpdatedBy(pendingRemoteSnapshot.updatedByName);
@@ -377,9 +554,21 @@ export default function App() {
     setHasUnsavedCloudChanges(false);
     setPendingRemoteSnapshot(null);
     setCloudConflictMessage(null);
-    setCloudMessage(
-      `Data lokal diperbarui ke Versi Cloud #${pendingRemoteSnapshot.version}.`
-    );
+    setCloudMessage('Data lokal diperbarui ke acuan Cloud terbaru.');
+  };
+
+  const handleAddAdminEmail = async (email: string, label: string) => {
+    if (!firebaseUser || !isCloudAdmin) {
+      throw new Error('Hanya Admin yang dapat menambahkan email Tim Editor Cloud.');
+    }
+    await addAdminEmail(email, label, firebaseUser);
+  };
+
+  const handleRemoveAdminEmail = async (email: string) => {
+    if (!firebaseUser || !isCloudAdmin) {
+      throw new Error('Hanya Admin yang dapat menghapus email Tim Editor Cloud.');
+    }
+    await removeAdminEmail(email);
   };
 
   const handleLocalConfigChange = (next: MasterPriceConfig) => {
@@ -661,6 +850,27 @@ export default function App() {
       const { user, accessToken } = await googleSignIn(forceConsent);
       setGoogleUser(user);
       setIsGoogleAuthenticated(true);
+      setFirebaseUser(user);
+
+      // If this user is Admin and Cloud has not been initialized yet, publish their current config right away
+      const adminOk = await checkIsCloudAdmin(user).catch(() => false);
+      setIsCloudAdmin(adminOk);
+      if (adminOk && !cloudInitialized) {
+        try {
+          const saved = await publishMasterConfigToCloud(config, user, null, false);
+          setConfig(saved.config);
+          setCloudInitialized(true);
+          setCloudVersion(saved.version);
+          setCloudUpdatedBy(saved.updatedByName);
+          setCloudUpdatedAt(saved.updatedAtIso);
+          setHasUnsavedCloudChanges(false);
+          setCloudMessage(
+            'Acuan Harga laptop Anda berhasil dipublikasikan ke Cloud & langsung aktif di semua perangkat.'
+          );
+        } catch {
+          // Non-fatal: user can also click "Publikasikan ke Cloud" manually
+        }
+      }
 
       // Immediately refresh tabs & sync if a spreadsheet was already linked
       if (sheetsSettings.spreadsheetId || sheetsSettings.spreadsheetUrl) {
@@ -668,7 +878,7 @@ export default function App() {
           sheetsSettings.spreadsheetUrl || sheetsSettings.spreadsheetId,
           accessToken
         );
-      } else {
+      } else if (!adminOk) {
         setSheetSyncMessage(
           'Berhasil masuk dengan Google. Tempel link Google Spreadsheet harga bahan di bawah untuk mulai sinkronisasi.'
         );
@@ -986,8 +1196,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col text-slate-800">
-      {/* Clean Single-Row 3-Zone Top Bar with Pastel Studio Tint */}
-      <header className="no-print sticky top-0 z-30 bg-[#eef3ff]/90 backdrop-blur-md border-b border-indigo-200/80 shadow-[0_2px_14px_-6px_rgba(79,70,229,0.2)]">
+      {/* Clean Single-Row 3-Zone Top Bar with Pastel Studio Tint (GPU-promoted, zero mobile shadow/blur lag) */}
+      <header className="no-print sticky top-0 z-30 transform-gpu bg-[#eef3ff] md:bg-[#eef3ff]/95 md:backdrop-blur-xs border-b border-indigo-200/80 md:shadow-xs">
         <div className="h-[3px] w-full bg-gradient-to-r from-sky-400 via-rose-300 via-55% via-amber-300 to-emerald-400" />
         <div className="h-13 max-w-[1580px] mx-auto px-4 sm:px-5 flex items-center justify-between gap-8">
           {/* Zone 1: Brand wordmark (single line, no descriptor/badges) */}
@@ -1070,7 +1280,7 @@ export default function App() {
       {mobileMenuOpen && (
         <div className="no-print fixed inset-0 z-50 md:hidden flex">
           <div
-            className="fixed inset-0 bg-indigo-950/35 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-indigo-950/40"
             onClick={() => setMobileMenuOpen(false)}
           />
           <div className="relative w-64 max-w-[80vw] bg-white h-full border-r border-indigo-100 flex flex-col">
@@ -1135,7 +1345,7 @@ export default function App() {
         {activePage === 'calculator' && (
           <div className="space-y-3">
             {/* Ultra-Compact Operational Cockpit Bar */}
-            <div className="no-print flex flex-wrap items-center justify-between gap-2.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#dff0ff]/95 via-[#ebe7ff]/95 to-[#dcf7ee]/95 border border-indigo-200/80 shadow-xs shadow-indigo-950/5">
+            <div className="no-print flex flex-wrap items-center justify-between gap-2.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#dff0ff] via-[#ebe7ff] to-[#dcf7ee] border border-indigo-200/80 shadow-xs">
               <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
                 <h1 className="text-base font-bold text-slate-900 tracking-tight whitespace-nowrap">
                   Kalkulator Estimasi Packaging
@@ -1153,25 +1363,25 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {isCloudAdmin && (!cloudInitialized || hasUnsavedCloudChanges) && (
+                {(hasUnsavedCloudChanges || (isCloudAdmin && !cloudInitialized)) && (
                   <button
                     type="button"
-                    disabled={isSavingCloud}
-                    onClick={() => void handlePublishConfigToCloud(false)}
+                    disabled={isSavingCloud || isSigningInCloud}
+                    onClick={() => void handleSaveAndApplyToAllUsers(false)}
                     className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <CloudUpload className="w-3.5 h-3.5" />
                     {isSavingCloud
-                      ? 'Menyimpan Cloud...'
-                      : !cloudInitialized
-                        ? 'Publikasikan Acuan ke Cloud'
-                        : 'Simpan Update ke Cloud'}
+                      ? 'Menerapkan ke Semua User...'
+                      : 'Simpan & Terapkan ke Semua User'}
                   </button>
                 )}
 
                 {cloudInitialized && !hasUnsavedCloudChanges && (
                   <span
-                    title={`Acuan Harga tersinkron dari Cloud (Versi #${cloudVersion ?? 1})`}
+                    title={`Acuan Harga tersinkron live dari Cloud (Versi #${cloudVersion ?? 1}${
+                      cloudUpdatedBy ? ` · ${cloudUpdatedBy}` : ''
+                    })`}
                     className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium text-indigo-800/85"
                   >
                     <Cloud className="w-3.5 h-3.5 text-sky-600" />
@@ -1215,14 +1425,32 @@ export default function App() {
 
                 {!firebaseUser && (
                   <GoogleSignInButton
-                    onClick={() => handleGoogleSignIn(false)}
-                    disabled={isSigningInGoogle}
-                    label={isSigningInGoogle ? 'Menghubungkan...' : 'Sign in with Google'}
+                    onClick={() => void handleCloudSignIn(false)}
+                    disabled={isSigningInCloud}
+                    label={isSigningInCloud ? 'Menghubungkan...' : 'Masuk Admin Google'}
                     compact
                   />
                 )}
               </div>
             </div>
+
+            {/* Live Cloud Update Broadcast Notice on Calculator */}
+            {liveBroadcastNotice && (
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border bg-sky-50/95 border-sky-300 text-sky-950 text-xs">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <Cloud className="w-4 h-4 shrink-0 text-sky-600" />
+                  <span>{liveBroadcastNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveBroadcastNotice(null)}
+                  aria-label="Tutup notifikasi pembaruan"
+                  className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Cloud Sync Notification Strip on Calculator */}
             {(cloudError || cloudMessage || cloudConflictMessage) && (
@@ -1473,6 +1701,7 @@ export default function App() {
               cloudSync={{
                 firebaseUser,
                 isAdmin: isCloudAdmin,
+                isSigningInCloud,
                 isInitializedInCloud: cloudInitialized,
                 cloudVersion,
                 lastUpdatedBy: cloudUpdatedBy,
@@ -1483,10 +1712,17 @@ export default function App() {
                 pendingRemoteVersion: pendingRemoteSnapshot?.version ?? null,
                 cloudError,
                 cloudMessage,
+                liveBroadcastNotice,
+                adminEmails,
+                onDismissLiveNotice: () => setLiveBroadcastNotice(null),
                 onSaveToCloud: (forceOverwrite = false) =>
-                  handlePublishConfigToCloud(forceOverwrite),
+                  handleSaveAndApplyToAllUsers(forceOverwrite),
+                onDiscardChanges: () => void handleDiscardLocalChanges(),
                 onAcceptLatestCloud: handleAcceptLatestCloud,
-                onSignInAdmin: () => void handleGoogleSignIn(false),
+                onSignInAdmin: () => void handleCloudSignIn(false),
+                onSignOutCloud: () => void handleGoogleSignOut(),
+                onAddAdminEmail: handleAddAdminEmail,
+                onRemoveAdminEmail: handleRemoveAdminEmail,
               }}
             />
           )}

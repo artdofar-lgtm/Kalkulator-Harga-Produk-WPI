@@ -88,7 +88,7 @@ function pts(list: Pt2[]): string {
   return list.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
 }
 
-export const PackagingDimensionPreview: React.FC<PackagingDimensionPreviewProps> = ({
+export const PackagingDimensionPreview: React.FC<PackagingDimensionPreviewProps> = React.memo(({
   input,
   flatWidth,
   flatHeight,
@@ -867,7 +867,7 @@ export const PackagingDimensionPreview: React.FC<PackagingDimensionPreviewProps>
   if (compact) {
     return (
       <div className="h-full flex flex-col justify-between gap-2 p-2.5 rounded-xl bg-white/80 border border-sky-200/80">
-        <div className="w-full h-[140px] flex items-center justify-center bg-gradient-to-b from-[#f3f8ff] to-white rounded-lg border border-sky-100 p-1">
+        <div className="perf-svg w-full h-[140px] flex items-center justify-center bg-gradient-to-b from-[#f3f8ff] to-white rounded-lg border border-sky-100 p-1">
           {isBox && !overrideFlatSize ? renderBox3DSvg() : renderFlatSheetSvg()}
         </div>
 
@@ -920,7 +920,7 @@ export const PackagingDimensionPreview: React.FC<PackagingDimensionPreviewProps>
 
   return (
     <div className="flex flex-col sm:flex-row items-center gap-4 p-3.5 rounded-xl bg-gradient-to-br from-sky-50/80 via-indigo-50/40 to-white border border-sky-200/75">
-      <div className="w-full sm:w-52 h-40 shrink-0 flex items-center justify-center bg-white rounded-lg border border-sky-100 shadow-xs p-1.5">
+      <div className="perf-svg w-full sm:w-52 h-40 shrink-0 flex items-center justify-center bg-white rounded-lg border border-sky-100 shadow-xs p-1.5">
         {isBox && !overrideFlatSize ? renderBox3DSvg() : renderFlatSheetSvg()}
       </div>
 
@@ -1001,4 +1001,4 @@ export const PackagingDimensionPreview: React.FC<PackagingDimensionPreviewProps>
       </div>
     </div>
   );
-};
+});

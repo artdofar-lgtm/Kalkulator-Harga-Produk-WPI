@@ -13,6 +13,7 @@ import { User } from 'firebase/auth';
 import { DEFAULT_MASTER_CONFIG, STANDARD_PLANO_COLUMNS } from '../data/masterDefaults';
 import { formatNumber, formatRupiah } from '../lib/calculator';
 import { SheetTabInfo, SheetsSyncSettings } from '../lib/googleSheetsSync';
+import { AdminEmailRecord, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/cloudMasterSync';
 import { GoogleSheetsSyncPanel } from './GoogleSheetsSyncPanel';
 import { NumberInput } from './NumberInput';
 import {
@@ -25,13 +26,18 @@ import {
   Download,
   FolderOpen,
   Lock,
+  LogOut,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserPlus,
+  Users,
+  X,
 } from 'lucide-react';
 
 export interface SheetsSyncBridge {
@@ -57,6 +63,7 @@ export interface SheetsSyncBridge {
 export interface CloudSyncBridge {
   firebaseUser: User | null;
   isAdmin: boolean;
+  isSigningInCloud: boolean;
   isInitializedInCloud: boolean;
   cloudVersion: number | null;
   lastUpdatedBy: string | null;
@@ -67,9 +74,16 @@ export interface CloudSyncBridge {
   pendingRemoteVersion: number | null;
   cloudError: string | null;
   cloudMessage: string | null;
+  liveBroadcastNotice: string | null;
+  adminEmails: AdminEmailRecord[];
+  onDismissLiveNotice: () => void;
   onSaveToCloud: (forceOverwrite?: boolean) => Promise<void>;
+  onDiscardChanges: () => void;
   onAcceptLatestCloud: () => void;
   onSignInAdmin: () => void;
+  onSignOutCloud: () => void;
+  onAddAdminEmail: (email: string, label: string) => Promise<void>;
+  onRemoveAdminEmail: (email: string) => Promise<void>;
 }
 
 interface MasterPricesViewProps {
@@ -141,9 +155,42 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Team Editor Cloud allowlist form state (Tab 10)
+  const [newEditorEmail, setNewEditorEmail] = useState('');
+  const [newEditorLabel, setNewEditorLabel] = useState('');
+  const [isSavingEditor, setIsSavingEditor] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+
   const showNotice = (msg: string) => {
     setSaveFeedback(msg);
     setTimeout(() => setSaveFeedback(null), 2600);
+  };
+
+  const handleAddEditorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newEditorEmail.trim()) return;
+    setIsSavingEditor(true);
+    setEditorError(null);
+    try {
+      await cloudSync.onAddAdminEmail(newEditorEmail, newEditorLabel);
+      showNotice(`Email ${newEditorEmail.trim().toLowerCase()} berhasil ditambahkan sebagai Tim Editor Cloud.`);
+      setNewEditorEmail('');
+      setNewEditorLabel('');
+    } catch (err: any) {
+      setEditorError(err?.message || 'Gagal menambahkan email Tim Editor Cloud.');
+    } finally {
+      setIsSavingEditor(false);
+    }
+  };
+
+  const handleRemoveEditorClick = async (email: string) => {
+    setEditorError(null);
+    try {
+      await cloudSync.onRemoveAdminEmail(email);
+      showNotice(`Akses Tim Editor Cloud untuk ${email} telah dicabut.`);
+    } catch (err: any) {
+      setEditorError(err?.message || 'Gagal menghapus email Tim Editor Cloud.');
+    }
   };
 
   const handleResetAll = () => {
@@ -469,8 +516,26 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
     Math.max(f.hotprintMinStamp, Math.round(1000 * f.hotprintStampPerPcs));
   const sampleCut = Math.max(f.cuttingMinCharge, Math.round(500 * f.cuttingPerPlano));
 
+  const showStickyPublishBar =
+    cloudSync.hasUnsavedChanges || !cloudSync.isInitializedInCloud;
+
+  const formattedLastUpdated = useMemo(() => {
+    if (!cloudSync.lastUpdatedAt) return null;
+    const parsed = new Date(cloudSync.lastUpdatedAt);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return parsed.toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }, [cloudSync.lastUpdatedAt]);
+
+  const activeConfigJson = useMemo(() => JSON.stringify(config), [config]);
+
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 ${showStickyPublishBar ? 'pb-24' : ''}`}>
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-xl bg-gradient-to-r from-[#e4dbff]/95 via-[#e3e9ff]/95 to-[#d9f0ff]/95 border border-indigo-200/90 shadow-xs">
         <div className="min-w-0">
@@ -480,52 +545,38 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
           <p className="text-xs text-slate-600 mt-0.5">
             {cloudSync.isAdmin
               ? cloudSync.isInitializedInCloud
-                ? `Terhubung ke Cloud (Versi #${cloudSync.cloudVersion ?? 1}${
-                    cloudSync.lastUpdatedBy ? ` · ${cloudSync.lastUpdatedBy}` : ''
-                  }). Klik Simpan ke Cloud agar perubahan langsung tampil di semua perangkat.`
-                : 'Belum dipublikasikan ke Cloud. Klik Simpan ke Cloud untuk membagikan acuan harga laptop ini ke semua pengguna.'
+                ? `Terakhir diperbarui ${formattedLastUpdated || 'baru saja'}${
+                    cloudSync.lastUpdatedBy ? ` oleh ${cloudSync.lastUpdatedBy}` : ''
+                  }. Edit, tambah, atau hapus data lalu klik Simpan & Terapkan ke Semua User.`
+                : 'Acuan Harga belum dipublikasikan ke Cloud. Klik Simpan & Terapkan ke Semua User agar semua perangkat memakai standar ini.'
               : cloudSync.isInitializedInCloud
-                ? `Sinkron otomatis dari Cloud (Versi #${cloudSync.cloudVersion ?? 1}). Masuk sebagai Admin untuk mempublikasikan perubahan ke semua perangkat.`
-                : 'Edit tarif lokal atau masuk sebagai Admin untuk menyinkronkan acuan harga ke Cloud.'}
+                ? `Terakhir diperbarui ${formattedLastUpdated || 'baru saja'}${
+                    cloudSync.lastUpdatedBy ? ` oleh ${cloudSync.lastUpdatedBy}` : ''
+                  }. Klik Simpan & Terapkan ke Semua User untuk login Admin dan menerapkan perubahan ke semua pengguna.`
+                : 'Edit, tambah, atau hapus tarif acuan lalu klik Simpan & Terapkan ke Semua User untuk sinkronisasi ke semua pengguna.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {cloudSync.isAdmin ? (
-            <button
-              type="button"
-              disabled={cloudSync.isSavingCloud}
-              onClick={() => void cloudSync.onSaveToCloud(false)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
-                cloudSync.hasUnsavedChanges || !cloudSync.isInitializedInCloud
-                  ? 'bg-emerald-600 hover:bg-emerald-700'
-                  : 'bg-teal-600 hover:bg-teal-700'
-              }`}
-            >
-              <CloudUpload className="w-3.5 h-3.5" />
-              {cloudSync.isSavingCloud
-                ? 'Menyimpan ke Cloud...'
-                : !cloudSync.isInitializedInCloud
-                  ? 'Publikasikan ke Cloud'
-                  : cloudSync.hasUnsavedChanges
-                    ? 'Simpan ke Cloud *'
-                    : 'Simpan ke Cloud'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                onChange({ ...config });
-                showNotice(
-                  'Perubahan disimpan secara lokal di perangkat ini. Masuk sebagai Admin jika ingin menerapkan ke semua pengguna.'
-                );
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Simpan Lokal
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={cloudSync.isSavingCloud || cloudSync.isSigningInCloud}
+            onClick={() => void cloudSync.onSaveToCloud(false)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+              showStickyPublishBar
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : 'bg-teal-600 hover:bg-teal-700'
+            }`}
+          >
+            <CloudUpload className="w-3.5 h-3.5" />
+            {cloudSync.isSavingCloud
+              ? 'Menerapkan ke Semua User...'
+              : cloudSync.isSigningInCloud
+                ? 'Menghubungkan Google...'
+                : cloudSync.hasUnsavedChanges
+                  ? 'Simpan & Terapkan ke Semua User *'
+                  : 'Simpan & Terapkan ke Semua User'}
+          </button>
 
           <button
             type="button"
@@ -542,7 +593,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-violet-900 bg-violet-50/95 border border-violet-200 hover:bg-violet-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            Simpan / Daftar Profil{savedPresets.length > 0 ? ` (${savedPresets.length})` : ''}
+            Profil & Tim{savedPresets.length > 0 ? ` (${savedPresets.length})` : ''}
           </button>
 
           <button
@@ -556,8 +607,53 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
         </div>
       </div>
 
-      {/* Multi-User Cloud Sync Access / Conflict / Remote Update Guards */}
-      {!cloudSync.isAdmin && (
+      {/* Live Broadcast Notice if another Admin just published */}
+      {cloudSync.liveBroadcastNotice && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs bg-sky-50/95 border border-sky-300 rounded-xl text-sky-950">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <Cloud className="w-4 h-4 shrink-0 text-sky-600" />
+            <span>{cloudSync.liveBroadcastNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={cloudSync.onDismissLiveNotice}
+            className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Multi-User Cloud Sync Access Strip */}
+      {cloudSync.isAdmin ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs bg-emerald-50/85 border border-emerald-200 rounded-xl text-emerald-950">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600" />
+            <span>
+              Mode Admin/Editor Aktif (<strong>{cloudSync.firebaseUser?.email}</strong>). Semua edit, penambahan, atau penghapusan yang Anda simpan akan langsung diterapkan ke seluruh user.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onChangeTab('saved')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-900 bg-white border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5" />
+              Tim Editor ({cloudSync.adminEmails.length + 1})
+            </button>
+            <button
+              type="button"
+              onClick={cloudSync.onSignOutCloud}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Keluar
+            </button>
+          </div>
+        </div>
+      ) : (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs bg-sky-50/95 border border-sky-200 rounded-xl text-sky-950">
           <div className="flex items-start gap-2 min-w-0 flex-1">
             {cloudSync.firebaseUser ? (
@@ -567,19 +663,31 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
             )}
             <span>
               {cloudSync.firebaseUser
-                ? `Masuk sebagai ${cloudSync.firebaseUser.email} (Mode Lihat). Editan di halaman ini hanya berlaku di perangkat Anda agar data tim di Cloud tidak tumpang tindih.`
-                : 'Untuk membagikan perubahan mesin, bahan, dan tarif ke semua orang yang mengakses link ini, masuk dengan akun Admin Google Anda.'}
+                ? `Masuk sebagai ${cloudSync.firebaseUser.email} (Mode Lihat). Untuk menerapkan perubahan ke semua user, masuk dengan akun Admin (${BOOTSTRAPPED_ADMIN_EMAIL}) atau minta Admin menambahkan email Anda di Tim Editor Cloud.`
+                : 'Anda dapat mengedit, menambah, atau menghapus data di bawah ini, lalu klik "Simpan & Terapkan ke Semua User" untuk masuk dengan akun Admin Google dan langsung membagikan perubahan ke seluruh pengguna.'}
             </span>
           </div>
-          {!cloudSync.firebaseUser && (
-            <button
-              type="button"
-              onClick={cloudSync.onSignInAdmin}
-              className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Masuk Admin Google
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {cloudSync.firebaseUser ? (
+              <button
+                type="button"
+                onClick={cloudSync.onSignOutCloud}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-white border border-sky-300 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Ganti Akun Google
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={cloudSync.isSigningInCloud}
+                onClick={cloudSync.onSignInAdmin}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {cloudSync.isSigningInCloud ? 'Menghubungkan...' : 'Masuk Admin Google'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -603,7 +711,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
               onClick={() => void cloudSync.onSaveToCloud(true)}
               className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-60"
             >
-              Timpa dengan Editan Saya
+              Timpa & Terapkan ke Semua
             </button>
           </div>
         </div>
@@ -848,7 +956,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {standardMatrixPapers.map((paper) => (
-                        <tr key={paper.id} className="hover:bg-slate-50/70">
+                        <tr key={paper.id} className="perf-row hover:bg-slate-50/70">
                           <td className="py-2 px-3">
                             <div className="font-medium text-slate-900">{paper.name}</div>
                             <div className="text-[11px] text-slate-500">
@@ -897,7 +1005,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
               </div>
 
               {customSizePapers.length > 0 && (
-                <div className="bg-white/95 border border-sky-200/80 rounded-xl shadow-xs shadow-sky-950/5 overflow-hidden">
+                <div className="perf-section bg-white/95 border border-sky-200/80 rounded-xl shadow-xs shadow-sky-950/5 overflow-hidden">
                   <div className="px-4 py-3 border-b border-sky-100 bg-gradient-to-r from-sky-50/85 via-cyan-50/40 to-white">
                     <h2 className="text-sm font-semibold text-slate-900">
                       Kertas Ukuran Plano Khusus (Kertas Nasi, Dorslag, Hardcover, Bontak, Kraft Khusus)
@@ -918,7 +1026,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
                           paper.variants
                             .filter((v) => !v.isStandardMatrix)
                             .map((v) => (
-                              <tr key={`${paper.id}-${v.id}`} className="hover:bg-slate-50/70">
+                              <tr key={`${paper.id}-${v.id}`} className="perf-row hover:bg-slate-50/70">
                                 <td className="py-2 px-3 font-medium text-slate-900">{paper.name}</td>
                                 <td className="py-2 px-3 text-slate-600">{paper.group}</td>
                                 <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
@@ -2022,7 +2130,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
                         minute: '2-digit',
                       });
                       const isActiveMatch =
-                        JSON.stringify(preset.config) === JSON.stringify(config);
+                        JSON.stringify(preset.config) === activeConfigJson;
 
                       return (
                         <div
@@ -2092,10 +2200,182 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Team Editor Cloud Management Card */}
+              <div className="bg-white/95 border border-emerald-200/80 rounded-xl shadow-xs shadow-emerald-950/5 overflow-hidden">
+                <div className="px-5 py-4 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/85 via-teal-50/45 to-white flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-emerald-600" />
+                      Tim Editor Cloud (Akses Simpan &amp; Terapkan ke Semua User)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Email Google yang terdaftar di bawah ini diizinkan mengedit, menambah, menghapus, dan menerapkan Acuan Harga secara langsung ke semua user.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-5 space-y-4 text-xs">
+                  {/* Primary Owner */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/80">
+                    <div>
+                      <div className="font-semibold text-slate-900 font-mono">
+                        {BOOTSTRAPPED_ADMIN_EMAIL}
+                      </div>
+                      <div className="text-[11px] text-emerald-800">
+                        Admin Utama (Akses Permanen)
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-semibold text-emerald-700">Aktif</span>
+                  </div>
+
+                  {cloudSync.isAdmin ? (
+                    <>
+                      {/* Additional authorized team emails */}
+                      {cloudSync.adminEmails.length > 0 && (
+                        <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-lg overflow-hidden">
+                          {cloudSync.adminEmails.map((rec) => (
+                            <div
+                              key={rec.email}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-white hover:bg-slate-50/70"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-slate-900 font-mono truncate">
+                                  {rec.email}
+                                </div>
+                                {rec.label && (
+                                  <div className="text-[11px] text-slate-500">{rec.label}</div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveEditorClick(rec.email)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-md cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Cabut Akses
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {editorError && (
+                        <div className="px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800">
+                          {editorError}
+                        </div>
+                      )}
+
+                      {/* Add new team editor email form */}
+                      <form
+                        onSubmit={handleAddEditorSubmit}
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-1"
+                      >
+                        <div className="sm:col-span-5">
+                          <label className="block font-medium text-slate-700 mb-1">
+                            Email Google Tim Baru
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            value={newEditorEmail}
+                            onChange={(e) => setNewEditorEmail(e.target.value)}
+                            placeholder="contoh: estimator.tim@gmail.com"
+                            className="w-full h-9 px-3 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label className="block font-medium text-slate-700 mb-1">
+                            Nama / Jabatan (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={newEditorLabel}
+                            onChange={(e) => setNewEditorLabel(e.target.value)}
+                            placeholder="Misal: Admin Estimasi"
+                            className="w-full h-9 px-3 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <button
+                            type="submit"
+                            disabled={isSavingEditor}
+                            className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            {isSavingEditor ? 'Menambahkan...' : 'Tambah Editor'}
+                          </button>
+                        </div>
+                      </form>
+                    </>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600">
+                      <span>
+                        Masuk dengan akun Admin untuk melihat atau menambahkan email Tim Editor Cloud lainnya.
+                      </span>
+                      {!cloudSync.firebaseUser && (
+                        <button
+                          type="button"
+                          onClick={cloudSync.onSignInAdmin}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md cursor-pointer whitespace-nowrap"
+                        >
+                          Masuk Admin Google
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
         </div>
       </div>
+
+      {/* Floating Bottom Publish Bar whenever changes (edit/add/delete) are pending */}
+      {showStickyPublishBar && (
+        <div className="no-print fixed bottom-2 inset-x-3 md:sticky md:bottom-3 md:inset-x-auto z-20 mx-auto max-w-4xl transform-gpu">
+          <div className="mobile-keep-shadow flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#ecfdf5] border-2 border-emerald-400/90 shadow-md md:shadow-lg shadow-emerald-950/10">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+              <CloudUpload className="w-4 h-4 shrink-0 text-emerald-700 mt-0.5 sm:mt-0" />
+              <div className="text-xs text-emerald-950">
+                <span className="font-semibold">
+                  {cloudSync.isInitializedInCloud
+                    ? 'Ada perubahan Acuan Harga yang belum disimpan ke Cloud.'
+                    : 'Acuan Harga belum dipublikasikan ke Cloud.'}
+                </span>{' '}
+                <span className="text-emerald-900/85">
+                  Klik tombol di samping agar semua edit, penambahan, atau penghapusan langsung diterapkan ke seluruh user.
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+              {cloudSync.isInitializedInCloud && cloudSync.hasUnsavedChanges && (
+                <button
+                  type="button"
+                  disabled={cloudSync.isSavingCloud}
+                  onClick={cloudSync.onDiscardChanges}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  Batal / Muat Ulang
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={cloudSync.isSavingCloud || cloudSync.isSigningInCloud}
+                onClick={() => void cloudSync.onSaveToCloud(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                {cloudSync.isSavingCloud
+                  ? 'Menyimpan & Menerapkan...'
+                  : cloudSync.isSigningInCloud
+                    ? 'Menghubungkan Google...'
+                    : 'Simpan & Terapkan ke Semua User'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

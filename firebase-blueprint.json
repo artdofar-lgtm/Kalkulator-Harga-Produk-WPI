@@ -162,7 +162,7 @@
     },
     "AdminUserDoc": {
       "title": "AdminUserDoc",
-      "description": "Authorized team editor/admin record granting write permission to shared Acuan Harga.",
+      "description": "Authorized team editor/admin record keyed by UID granting write permission to shared Acuan Harga.",
       "type": "object",
       "properties": {
         "role": {
@@ -188,6 +188,41 @@
         }
       },
       "required": ["role", "displayName", "grantedByUid", "createdAt"]
+    },
+    "AdminEmailDoc": {
+      "title": "AdminEmailDoc",
+      "description": "Authorized team editor email record managed by admins so designated colleagues can publish Acuan Harga updates.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Lowercase verified Google email granted editor permissions"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional name/label for the team editor"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role string (strictly 'admin')"
+        },
+        "grantedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who granted editor access"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when editor access was granted"
+        }
+      },
+      "required": ["email", "label", "role", "grantedByUid", "createdAt"]
     }
   },
   "firestore": {
@@ -207,7 +242,13 @@
       "schema": {
         "$ref": "#/entities/AdminUserDoc"
       },
-      "description": "Admin role registry controlling who may publish updates to shared master pricing."
+      "description": "Admin role registry keyed by UID."
+    },
+    "/admin_emails/{emailId}": {
+      "schema": {
+        "$ref": "#/entities/AdminEmailDoc"
+      },
+      "description": "Admin/editor allowlist keyed by lowercase email so owners can authorize team members to publish Acuan Harga."
     }
   }
 }

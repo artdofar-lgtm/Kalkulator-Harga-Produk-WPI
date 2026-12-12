@@ -70,6 +70,34 @@ export function formatFirebaseAuthError(error: any): string {
   }
 }
 
+function createCloudProvider(): GoogleAuthProvider {
+  const p = new GoogleAuthProvider();
+  p.setCustomParameters({
+    prompt: 'select_account',
+  });
+  return p;
+}
+
+/**
+ * Fast 1-click Google Sign-In for Firebase Cloud Sync & Admin permissions
+ * (does NOT request Google Sheets OAuth scopes, so it never triggers Workspace consent warnings).
+ */
+export const cloudSignIn = async (): Promise<User> => {
+  try {
+    isSigningIn = true;
+    const provider = createCloudProvider();
+    const result = await signInWithPopup(auth, provider);
+    return result.user;
+  } catch (error: any) {
+    if (error?.code === 'auth/popup-closed-by-user') {
+      throw error;
+    }
+    throw new Error(formatFirebaseAuthError(error));
+  } finally {
+    isSigningIn = false;
+  }
+};
+
 export const googleSignIn = async (
   forceConsent = false
 ): Promise<{

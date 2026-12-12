@@ -8,7 +8,7 @@ interface PlanoImpositionDiagramProps {
   embedded?: boolean;
 }
 
-export const PlanoImpositionDiagram: React.FC<PlanoImpositionDiagramProps> = ({
+export const PlanoImpositionDiagram: React.FC<PlanoImpositionDiagramProps> = React.memo(({
   imposition,
   machineName,
   embedded = false,
@@ -128,7 +128,7 @@ export const PlanoImpositionDiagram: React.FC<PlanoImpositionDiagramProps> = ({
         </div>
       </div>
 
-      <div className="p-4 bg-white">
+      <div className="perf-svg p-4 bg-white">
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
           className="w-full h-auto max-h-[260px] select-none"
@@ -485,4 +485,4 @@ export const PlanoImpositionDiagram: React.FC<PlanoImpositionDiagramProps> = ({
       </div>
     </div>
   );
-};
+});

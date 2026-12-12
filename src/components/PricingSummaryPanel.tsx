@@ -86,7 +86,7 @@ export const PricingSummaryPanel: React.FC<PricingSummaryPanelProps> = ({
   if (!result.valid) {
     if (result.isIncomplete) {
       return (
-        <div className="bg-[#f1f4ff]/95 border border-indigo-200/90 rounded-xl p-8 text-center space-y-2.5 shadow-xs">
+        <div className="bg-[#f1f4ff] border border-indigo-200 rounded-xl p-8 text-center space-y-2.5 shadow-xs">
           <div className="w-10 h-10 mx-auto rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center">
             <Calculator className="w-5 h-5" />
           </div>
@@ -101,7 +101,7 @@ export const PricingSummaryPanel: React.FC<PricingSummaryPanelProps> = ({
     }
 
     return (
-      <div className="bg-rose-50/95 border border-rose-200 rounded-xl p-5 space-y-3 shadow-xs">
+      <div className="bg-rose-50 border border-rose-200 rounded-xl p-5 space-y-3 shadow-xs">
         <div className="flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
           <div>
@@ -150,7 +150,7 @@ export const PricingSummaryPanel: React.FC<PricingSummaryPanelProps> = ({
   };
 
   return (
-    <div className="bg-[#eef2ff]/95 border border-indigo-200/90 rounded-xl overflow-hidden shadow-[0_4px_20px_-10px_rgba(79,70,229,0.22)]">
+    <div className="perf-section bg-[#eef2ff] border border-indigo-200 rounded-xl overflow-hidden shadow-xs">
       {/* 1. Always-Visible Focal Price Banner (Compact Twilight Indigo-Teal Studio Gradient) */}
       <div className="h-[3px] w-full bg-gradient-to-r from-sky-300 via-violet-300 via-55% via-rose-300 to-emerald-300" />
       <div className="px-4 py-3.5 bg-gradient-to-br from-[#2C3766] via-[#2B4E78] to-[#236574] text-white">
@@ -345,7 +345,7 @@ export const PricingSummaryPanel: React.FC<PricingSummaryPanelProps> = ({
 
       {/* Tab Content 1: Compact Ringkasan HPP (10 Components) */}
       {activeTab === 'hpp' && (
-        <div className="p-3 space-y-2.5 bg-[#f6f8ff]/95">
+        <div className="p-3 space-y-2.5 bg-[#f6f8ff]">
           <div>
             <div className="flex items-center justify-between gap-2 text-xs mb-1">
               <span className="font-semibold text-slate-900">Komposisi 10 Komponen HPP</span>

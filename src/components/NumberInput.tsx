@@ -14,7 +14,7 @@ export interface NumberInputProps
  * Controlled numeric input that stays visually empty ("") when cleared by the user
  * or when its value is 0 on initial/reset state, instead of snapping back to "0".
  */
-export const NumberInput: React.FC<NumberInputProps> = ({
+export const NumberInput: React.FC<NumberInputProps> = React.memo(({
   value,
   onValueChange,
   minOnBlur,
@@ -111,4 +111,4 @@ export const NumberInput: React.FC<NumberInputProps> = ({
       onBlur={handleBlur}
     />
   );
-};
+});

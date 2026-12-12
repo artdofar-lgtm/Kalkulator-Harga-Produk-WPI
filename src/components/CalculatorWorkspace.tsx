@@ -264,7 +264,7 @@ export const CalculatorWorkspace: React.FC<CalculatorWorkspaceProps> = ({
       {/* CARD 01: PRODUK, UKURAN, OPLAH & 3D PREVIEW (Pastel Sky Bento Module) */}
       <section
         id="step-produk"
-        className="bg-[#eaf4ff]/95 border border-sky-200/90 rounded-xl shadow-[0_2px_14px_-8px_rgba(14,116,144,0.22)] overflow-hidden"
+        className="bg-[#eaf4ff] border border-sky-200 rounded-xl shadow-xs overflow-hidden"
       >
         <div className="px-3.5 py-2 bg-gradient-to-r from-[#d6ebff] via-[#dfe6ff] to-[#e7f3ff] border-b border-sky-200/80 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
@@ -839,7 +839,7 @@ export const CalculatorWorkspace: React.FC<CalculatorWorkspaceProps> = ({
         {/* CARD 02: BAHAN KERTAS, PLANO & MESIN (Pastel Mint) */}
         <section
           id="step-bahan"
-          className="lg:col-span-6 bg-[#e5f8f0]/95 border border-emerald-200/90 rounded-xl shadow-[0_2px_14px_-8px_rgba(5,150,105,0.2)] overflow-hidden flex flex-col"
+          className="perf-section lg:col-span-6 bg-[#e5f8f0] border border-emerald-200 rounded-xl shadow-xs overflow-hidden flex flex-col"
         >
           <div className="px-3.5 py-2 bg-gradient-to-r from-[#cbf0e0] via-[#d7f5ea] to-[#e6f9f2] border-b border-emerald-200/80 flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
@@ -1107,7 +1107,7 @@ export const CalculatorWorkspace: React.FC<CalculatorWorkspaceProps> = ({
         {/* CARD 04: MARGIN, DISKON, ADD-ON & IDENTITAS ORDER (Pastel Peach-Rose) */}
         <section
           id="step-harga"
-          className="lg:col-span-6 bg-[#fff0f2]/95 border border-rose-200/90 rounded-xl shadow-[0_2px_14px_-8px_rgba(225,29,72,0.18)] overflow-hidden flex flex-col"
+          className="perf-section lg:col-span-6 bg-[#fff0f2] border border-rose-200 rounded-xl shadow-xs overflow-hidden flex flex-col"
         >
           <div className="px-3.5 py-2 bg-gradient-to-r from-[#ffdce2] via-[#ffe8d8] to-[#fff1f2] border-b border-rose-200/80 flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
@@ -1300,7 +1300,7 @@ export const CalculatorWorkspace: React.FC<CalculatorWorkspaceProps> = ({
       {/* BOTTOM CARD 03: FINISHING PRODUKSI (Pastel Lavender Full-Width Compact Strip) */}
       <section
         id="step-finishing"
-        className="bg-[#f1ebff]/95 border border-violet-200/90 rounded-xl shadow-[0_2px_14px_-8px_rgba(124,58,237,0.18)] overflow-hidden"
+        className="perf-section bg-[#f1ebff] border border-violet-200 rounded-xl shadow-xs overflow-hidden"
       >
         <div className="px-3.5 py-2 bg-gradient-to-r from-[#e2d4ff] via-[#ecdaff] to-[#f4ecff] border-b border-violet-200/80 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
