@@ -16,11 +16,15 @@ import { SheetTabInfo, SheetsSyncSettings } from '../lib/googleSheetsSync';
 import { GoogleSheetsSyncPanel } from './GoogleSheetsSyncPanel';
 import { NumberInput } from './NumberInput';
 import {
+  AlertTriangle,
   BookmarkCheck,
   Calculator,
   Check,
+  Cloud,
+  CloudUpload,
   Download,
   FolderOpen,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -50,6 +54,24 @@ export interface SheetsSyncBridge {
   onImportCsvFile: (file: File) => void;
 }
 
+export interface CloudSyncBridge {
+  firebaseUser: User | null;
+  isAdmin: boolean;
+  isInitializedInCloud: boolean;
+  cloudVersion: number | null;
+  lastUpdatedBy: string | null;
+  lastUpdatedAt: string | null;
+  hasUnsavedChanges: boolean;
+  isSavingCloud: boolean;
+  conflictMessage: string | null;
+  pendingRemoteVersion: number | null;
+  cloudError: string | null;
+  cloudMessage: string | null;
+  onSaveToCloud: (forceOverwrite?: boolean) => Promise<void>;
+  onAcceptLatestCloud: () => void;
+  onSignInAdmin: () => void;
+}
+
 interface MasterPricesViewProps {
   config: MasterPriceConfig;
   activeTab: MasterPriceTab;
@@ -63,6 +85,7 @@ interface MasterPricesViewProps {
   onDeletePreset: (id: string) => void;
   onApplyPreset: (preset: SavedMasterPreset) => void;
   sheetsSync: SheetsSyncBridge;
+  cloudSync: CloudSyncBridge;
 }
 
 const PAPER_GROUPS: PaperGroup[] = [
@@ -110,6 +133,7 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
   onDeletePreset,
   onApplyPreset,
   sheetsSync,
+  cloudSync,
 }) => {
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [presetName, setPresetName] = useState('');
@@ -449,27 +473,59 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 rounded-xl bg-gradient-to-r from-[#e4dbff]/95 via-[#e3e9ff]/95 to-[#d9f0ff]/95 border border-indigo-200/90 shadow-xs">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-lg font-bold text-slate-900 tracking-tight">
             Pengaturan Harga Acuan HPP
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
-            Setiap perubahan tarif otomatis tersimpan &amp; langsung memperbarui perhitungan kalkulator.
+            {cloudSync.isAdmin
+              ? cloudSync.isInitializedInCloud
+                ? `Terhubung ke Cloud (Versi #${cloudSync.cloudVersion ?? 1}${
+                    cloudSync.lastUpdatedBy ? ` · ${cloudSync.lastUpdatedBy}` : ''
+                  }). Klik Simpan ke Cloud agar perubahan langsung tampil di semua perangkat.`
+                : 'Belum dipublikasikan ke Cloud. Klik Simpan ke Cloud untuk membagikan acuan harga laptop ini ke semua pengguna.'
+              : cloudSync.isInitializedInCloud
+                ? `Sinkron otomatis dari Cloud (Versi #${cloudSync.cloudVersion ?? 1}). Masuk sebagai Admin untuk mempublikasikan perubahan ke semua perangkat.`
+                : 'Edit tarif lokal atau masuk sebagai Admin untuk menyinkronkan acuan harga ke Cloud.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              onChange({ ...config });
-              showNotice('Semua perubahan acuan harga berhasil disimpan & diterapkan ke kalkulator.');
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" />
-            Simpan Perubahan
-          </button>
+          {cloudSync.isAdmin ? (
+            <button
+              type="button"
+              disabled={cloudSync.isSavingCloud}
+              onClick={() => void cloudSync.onSaveToCloud(false)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                cloudSync.hasUnsavedChanges || !cloudSync.isInitializedInCloud
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-teal-600 hover:bg-teal-700'
+              }`}
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              {cloudSync.isSavingCloud
+                ? 'Menyimpan ke Cloud...'
+                : !cloudSync.isInitializedInCloud
+                  ? 'Publikasikan ke Cloud'
+                  : cloudSync.hasUnsavedChanges
+                    ? 'Simpan ke Cloud *'
+                    : 'Simpan ke Cloud'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onChange({ ...config });
+                showNotice(
+                  'Perubahan disimpan secara lokal di perangkat ini. Masuk sebagai Admin jika ingin menerapkan ke semua pengguna.'
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Simpan Lokal
+            </button>
+          )}
 
           <button
             type="button"
@@ -500,11 +556,89 @@ export const MasterPricesView: React.FC<MasterPricesViewProps> = ({
         </div>
       </div>
 
+      {/* Multi-User Cloud Sync Access / Conflict / Remote Update Guards */}
+      {!cloudSync.isAdmin && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs bg-sky-50/95 border border-sky-200 rounded-xl text-sky-950">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            {cloudSync.firebaseUser ? (
+              <Lock className="w-4 h-4 shrink-0 mt-0.5 text-sky-700" />
+            ) : (
+              <Cloud className="w-4 h-4 shrink-0 mt-0.5 text-sky-700" />
+            )}
+            <span>
+              {cloudSync.firebaseUser
+                ? `Masuk sebagai ${cloudSync.firebaseUser.email} (Mode Lihat). Editan di halaman ini hanya berlaku di perangkat Anda agar data tim di Cloud tidak tumpang tindih.`
+                : 'Untuk membagikan perubahan mesin, bahan, dan tarif ke semua orang yang mengakses link ini, masuk dengan akun Admin Google Anda.'}
+            </span>
+          </div>
+          {!cloudSync.firebaseUser && (
+            <button
+              type="button"
+              onClick={cloudSync.onSignInAdmin}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Masuk Admin Google
+            </button>
+          )}
+        </div>
+      )}
+
+      {cloudSync.conflictMessage && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs bg-amber-50/95 border border-amber-300 rounded-xl text-amber-950">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>{cloudSync.conflictMessage}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={cloudSync.onAcceptLatestCloud}
+              className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              Muat Versi Terbaru
+            </button>
+            <button
+              type="button"
+              disabled={cloudSync.isSavingCloud}
+              onClick={() => void cloudSync.onSaveToCloud(true)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-60"
+            >
+              Timpa dengan Editan Saya
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!cloudSync.conflictMessage && cloudSync.pendingRemoteVersion !== null && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs bg-indigo-50/95 border border-indigo-200 rounded-xl text-indigo-950">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <Cloud className="w-4 h-4 shrink-0 text-indigo-600" />
+            <span>
+              Ada pembaruan Acuan Harga baru di Cloud (Versi #{cloudSync.pendingRemoteVersion}). Editan Anda yang belum disimpan tetap aman di layar ini.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={cloudSync.onAcceptLatestCloud}
+            className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Muat Versi Cloud #{cloudSync.pendingRemoteVersion}
+          </button>
+        </div>
+      )}
+
+      {cloudSync.cloudError && (
+        <div className="flex items-start gap-2 px-4 py-2.5 text-xs font-medium text-rose-900 bg-rose-50/95 border border-rose-200 rounded-xl">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+          <span>{cloudSync.cloudError}</span>
+        </div>
+      )}
+
       {/* Action Feedback Banner */}
-      {saveFeedback && (
+      {(saveFeedback || cloudSync.cloudMessage) && (
         <div className="flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-emerald-900 bg-emerald-100/90 border border-emerald-300 rounded-xl">
           <Check className="w-4 h-4 shrink-0" />
-          <span>{saveFeedback}</span>
+          <span>{cloudSync.cloudMessage || saveFeedback}</span>
         </div>
       )}
 

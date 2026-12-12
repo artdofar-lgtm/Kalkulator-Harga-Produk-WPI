@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalculatorInput,
   MasterPriceConfig,
@@ -47,12 +47,25 @@ import {
   SheetsSyncSettings,
   SheetTabInfo,
 } from './lib/googleSheetsSync';
+import {
+  checkIsCloudAdmin,
+  CloudMasterSnapshot,
+  CloudVersionConflictError,
+  createCloudPreset,
+  deleteCloudPreset,
+  publishMasterConfigToCloud,
+  subscribeCloudMasterConfig,
+  subscribeCloudPresets,
+  updateCloudPreset,
+} from './lib/cloudMasterSync';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import {
   AlertCircle,
   Calculator,
   Check,
   Clock,
+  Cloud,
+  CloudUpload,
   Database,
   FileSpreadsheet,
   FileText,
@@ -183,7 +196,29 @@ export default function App() {
     loadJson<SavedMasterPreset[]>(STORAGE_KEYS.masterPresets, [])
   );
 
-  // Google Sheets live sync state (token stays strictly in memory via googleAuth.ts)
+  // Persistent Firebase Auth user (Cloud Sync & Admin access)
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isCloudAdmin, setIsCloudAdmin] = useState(false);
+
+  // Shared Cloud Firestore state for Acuan Harga & Presets (isolated from per-user Calculator inputs!)
+  const [cloudInitialized, setCloudInitialized] = useState(false);
+  const [cloudVersion, setCloudVersion] = useState<number | null>(null);
+  const [cloudUpdatedBy, setCloudUpdatedBy] = useState<string | null>(null);
+  const [cloudUpdatedAt, setCloudUpdatedAt] = useState<string | null>(null);
+  const [hasUnsavedCloudChanges, setHasUnsavedCloudChanges] = useState(false);
+  const [isSavingCloud, setIsSavingCloud] = useState(false);
+  const [cloudConflictMessage, setCloudConflictMessage] = useState<string | null>(null);
+  const [pendingRemoteSnapshot, setPendingRemoteSnapshot] =
+    useState<CloudMasterSnapshot | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudMessage, setCloudMessage] = useState<string | null>(null);
+
+  const hasUnsavedCloudChangesRef = useRef(false);
+  useEffect(() => {
+    hasUnsavedCloudChangesRef.current = hasUnsavedCloudChanges;
+  }, [hasUnsavedCloudChanges]);
+
+  // Google Sheets live sync state (Sheets OAuth access token stays strictly in memory via googleAuth.ts)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [isGoogleAuthenticated, setIsGoogleAuthenticated] = useState(false);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
@@ -206,10 +241,152 @@ export default function App() {
       () => {
         setGoogleUser(null);
         setIsGoogleAuthenticated(false);
+      },
+      (fbUser) => {
+        setFirebaseUser(fbUser);
       }
     );
     return () => unsub();
   }, []);
+
+  // Resolve Admin privileges whenever Firebase user changes
+  useEffect(() => {
+    let active = true;
+    if (!firebaseUser) {
+      setIsCloudAdmin(false);
+      return;
+    }
+    checkIsCloudAdmin(firebaseUser)
+      .then((allowed) => {
+        if (active) setIsCloudAdmin(allowed);
+      })
+      .catch(() => {
+        if (active) setIsCloudAdmin(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser]);
+
+  // Real-time subscription to shared Cloud Acuan Harga (/app_config/master_prices)
+  useEffect(() => {
+    const unsub = subscribeCloudMasterConfig(
+      (snap) => {
+        setCloudInitialized(true);
+        setCloudVersion(snap.version);
+        setCloudUpdatedBy(snap.updatedByName);
+        setCloudUpdatedAt(snap.updatedAtIso);
+        setCloudError(null);
+
+        if (hasUnsavedCloudChangesRef.current) {
+          // Do not wipe in-progress edits on Admin's screen; hold snapshot for explicit reload
+          setPendingRemoteSnapshot(snap);
+        } else {
+          setConfig(snap.config);
+          setPendingRemoteSnapshot(null);
+          setCloudConflictMessage(null);
+        }
+      },
+      () => {
+        setCloudInitialized(false);
+        setCloudVersion(null);
+      },
+      () => {
+        setCloudError(
+          'Koneksi ke database Cloud sedang terganggu. Aplikasi tetap berjalan memakai data lokal terbaru.'
+        );
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  // Real-time subscription to shared Cloud Acuan Harga presets (/master_presets)
+  useEffect(() => {
+    const unsub = subscribeCloudPresets(
+      (presets) => {
+        if (presets.length > 0) {
+          setSavedMasterPresets(presets);
+        }
+      },
+      () => {
+        // Keep local cached presets if network drops
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const handlePublishConfigToCloud = async (
+    forceOverwrite = false,
+    configOverride?: MasterPriceConfig
+  ) => {
+    if (!firebaseUser || !isCloudAdmin) {
+      setCloudError(
+        'Masuk dengan akun Admin Google terlebih dahulu untuk mempublikasikan Acuan Harga ke Cloud.'
+      );
+      return;
+    }
+
+    const targetConfig = configOverride || config;
+    setIsSavingCloud(true);
+    setCloudError(null);
+    setCloudMessage(null);
+    setCloudConflictMessage(null);
+
+    try {
+      const saved = await publishMasterConfigToCloud(
+        targetConfig,
+        firebaseUser,
+        cloudVersion,
+        forceOverwrite
+      );
+      setConfig(saved.config);
+      setCloudInitialized(true);
+      setCloudVersion(saved.version);
+      setCloudUpdatedBy(saved.updatedByName);
+      setCloudUpdatedAt(saved.updatedAtIso);
+      setHasUnsavedCloudChanges(false);
+      setPendingRemoteSnapshot(null);
+      setCloudMessage(
+        `Acuan Harga (Versi #${saved.version}) berhasil disimpan ke Cloud & langsung diterapkan ke semua perangkat.`
+      );
+    } catch (err: any) {
+      if (err instanceof CloudVersionConflictError) {
+        setCloudConflictMessage(err.message);
+        setPendingRemoteSnapshot({
+          config: err.latestConfig,
+          version: err.latestVersion,
+          updatedByName: err.updatedByName,
+          updatedAtIso: err.updatedAtIso,
+        });
+      } else {
+        setCloudError(
+          'Gagal menyimpan Acuan Harga ke Cloud. Pastikan koneksi internet stabil dan Anda login dengan akun Admin.'
+        );
+      }
+    } finally {
+      setIsSavingCloud(false);
+    }
+  };
+
+  const handleAcceptLatestCloud = () => {
+    if (!pendingRemoteSnapshot) return;
+    setConfig(pendingRemoteSnapshot.config);
+    setCloudVersion(pendingRemoteSnapshot.version);
+    setCloudUpdatedBy(pendingRemoteSnapshot.updatedByName);
+    setCloudUpdatedAt(pendingRemoteSnapshot.updatedAtIso);
+    setHasUnsavedCloudChanges(false);
+    setPendingRemoteSnapshot(null);
+    setCloudConflictMessage(null);
+    setCloudMessage(
+      `Data lokal diperbarui ke Versi Cloud #${pendingRemoteSnapshot.version}.`
+    );
+  };
+
+  const handleLocalConfigChange = (next: MasterPriceConfig) => {
+    setConfig(next);
+    setHasUnsavedCloudChanges(true);
+    setCloudMessage(null);
+  };
 
   useEffect(() => {
     try {
@@ -232,10 +409,16 @@ export default function App() {
       );
     }
 
-    setConfig((prev) => ({
-      ...prev,
+    const updatedConfig: MasterPriceConfig = {
+      ...config,
       papers: parsedPapers,
-    }));
+    };
+    setConfig(updatedConfig);
+    setHasUnsavedCloudChanges(true);
+
+    if (firebaseUser && isCloudAdmin) {
+      void handlePublishConfigToCloud(false, updatedConfig);
+    }
 
     const syncedAt = new Date().toISOString();
     setSheetsSettings((prev) => ({
@@ -663,6 +846,7 @@ export default function App() {
       ...prev,
       machines: prev.machines.map((m) => (m.id === machineId ? { ...m, ...patch } : m)),
     }));
+    setHasUnsavedCloudChanges(true);
   };
 
   // Ensure input.machineId falls back cleanly if a custom machine is deleted
@@ -969,6 +1153,32 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isCloudAdmin && (!cloudInitialized || hasUnsavedCloudChanges) && (
+                  <button
+                    type="button"
+                    disabled={isSavingCloud}
+                    onClick={() => void handlePublishConfigToCloud(false)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    {isSavingCloud
+                      ? 'Menyimpan Cloud...'
+                      : !cloudInitialized
+                        ? 'Publikasikan Acuan ke Cloud'
+                        : 'Simpan Update ke Cloud'}
+                  </button>
+                )}
+
+                {cloudInitialized && !hasUnsavedCloudChanges && (
+                  <span
+                    title={`Acuan Harga tersinkron dari Cloud (Versi #${cloudVersion ?? 1})`}
+                    className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium text-indigo-800/85"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-sky-600" />
+                    Cloud v{cloudVersion ?? 1}
+                  </span>
+                )}
+
                 {(sheetsSettings.spreadsheetId || sheetsSettings.spreadsheetUrl) &&
                 (isGoogleAuthenticated || sheetsSettings.syncMode === 'public') ? (
                   <button
@@ -1003,7 +1213,7 @@ export default function App() {
                   </button>
                 )}
 
-                {!isGoogleAuthenticated && (
+                {!firebaseUser && (
                   <GoogleSignInButton
                     onClick={() => handleGoogleSignIn(false)}
                     disabled={isSigningInGoogle}
@@ -1013,6 +1223,49 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {/* Cloud Sync Notification Strip on Calculator */}
+            {(cloudError || cloudMessage || cloudConflictMessage) && (
+              <div
+                className={`no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border text-xs ${
+                  cloudError || cloudConflictMessage
+                    ? 'bg-amber-50/95 border-amber-300 text-amber-950'
+                    : 'bg-emerald-50/95 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  {cloudError || cloudConflictMessage ? (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  ) : (
+                    <Check className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  )}
+                  <span>{cloudConflictMessage || cloudError || cloudMessage}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {cloudConflictMessage && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenMasterTab('press')}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-amber-300 text-amber-950 hover:bg-amber-100 rounded-md cursor-pointer whitespace-nowrap"
+                    >
+                      Selesaikan di Acuan Harga
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudError(null);
+                      setCloudMessage(null);
+                      setCloudConflictMessage(null);
+                    }}
+                    aria-label="Tutup pesan cloud"
+                    className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Inline Sync Feedback on Calculator Page (so errors/successes are never hidden) */}
             {(sheetSyncError || sheetSyncMessage) && (
@@ -1114,14 +1367,17 @@ export default function App() {
               config={config}
               activeTab={masterTab}
               onChangeTab={setMasterTab}
-              onChange={setConfig}
-              onResetDefaults={() => setConfig(DEFAULT_MASTER_CONFIG)}
+              onChange={handleLocalConfigChange}
+              onResetDefaults={() => {
+                handleLocalConfigChange(DEFAULT_MASTER_CONFIG);
+              }}
               onGoToCalculator={() => navigate('calculator')}
               savedPresets={savedMasterPresets}
               onSavePreset={(name, note, presetConfig) => {
                 const cloned: MasterPriceConfig = JSON.parse(JSON.stringify(presetConfig));
+                const presetId = `mp-${Date.now()}`;
                 const entry: SavedMasterPreset = {
-                  id: `mp-${Date.now()}`,
+                  id: presetId,
                   name,
                   note: note || undefined,
                   savedAt: new Date().toISOString(),
@@ -1129,9 +1385,18 @@ export default function App() {
                 };
                 setSavedMasterPresets((prev) => [entry, ...prev]);
                 setConfig(cloned);
+                if (firebaseUser && isCloudAdmin) {
+                  void createCloudPreset(presetId, name, note, cloned, firebaseUser).catch(() => {
+                    setCloudError('Gagal menyimpan profil acuan ke Cloud.');
+                  });
+                  void handlePublishConfigToCloud(false, cloned);
+                } else {
+                  setHasUnsavedCloudChanges(true);
+                }
               }}
               onUpdatePreset={(id, presetConfig) => {
                 const cloned: MasterPriceConfig = JSON.parse(JSON.stringify(presetConfig));
+                const existing = savedMasterPresets.find((item) => item.id === id);
                 setSavedMasterPresets((prev) =>
                   prev.map((item) =>
                     item.id === id
@@ -1140,20 +1405,45 @@ export default function App() {
                   )
                 );
                 setConfig(cloned);
+                if (firebaseUser && isCloudAdmin) {
+                  void updateCloudPreset(
+                    id,
+                    existing?.name || 'Profil Acuan',
+                    existing?.note || '',
+                    cloned,
+                    firebaseUser
+                  ).catch(() => {
+                    setCloudError('Gagal memperbarui profil acuan di Cloud.');
+                  });
+                  void handlePublishConfigToCloud(false, cloned);
+                } else {
+                  setHasUnsavedCloudChanges(true);
+                }
               }}
               onDeletePreset={(id) => {
                 setSavedMasterPresets((prev) => prev.filter((item) => item.id !== id));
+                if (firebaseUser && isCloudAdmin) {
+                  void deleteCloudPreset(id).catch(() => {
+                    setCloudError('Gagal menghapus profil acuan dari Cloud.');
+                  });
+                }
               }}
               onApplyPreset={(preset) => {
                 const cloned: MasterPriceConfig = JSON.parse(JSON.stringify(preset.config));
-                setConfig({
+                const merged: MasterPriceConfig = {
                   ...DEFAULT_MASTER_CONFIG,
                   ...cloned,
                   finishing: {
                     ...DEFAULT_MASTER_CONFIG.finishing,
                     ...(cloned.finishing || {}),
                   },
-                });
+                };
+                setConfig(merged);
+                if (firebaseUser && isCloudAdmin) {
+                  void handlePublishConfigToCloud(false, merged);
+                } else {
+                  setHasUnsavedCloudChanges(true);
+                }
               }}
               sheetsSync={{
                 user: googleUser,
@@ -1179,6 +1469,24 @@ export default function App() {
                 onUpdateAutoSync: handleUpdateAutoSync,
                 onDisconnectSpreadsheet: handleDisconnectSpreadsheet,
                 onImportCsvFile: handleImportCsvFile,
+              }}
+              cloudSync={{
+                firebaseUser,
+                isAdmin: isCloudAdmin,
+                isInitializedInCloud: cloudInitialized,
+                cloudVersion,
+                lastUpdatedBy: cloudUpdatedBy,
+                lastUpdatedAt: cloudUpdatedAt,
+                hasUnsavedChanges: hasUnsavedCloudChanges,
+                isSavingCloud,
+                conflictMessage: cloudConflictMessage,
+                pendingRemoteVersion: pendingRemoteSnapshot?.version ?? null,
+                cloudError,
+                cloudMessage,
+                onSaveToCloud: (forceOverwrite = false) =>
+                  handlePublishConfigToCloud(forceOverwrite),
+                onAcceptLatestCloud: handleAcceptLatestCloud,
+                onSignInAdmin: () => void handleGoogleSignIn(false),
               }}
             />
           )}

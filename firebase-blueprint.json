@@ -1,0 +1,213 @@
+{
+  "entities": {
+    "MasterConfigDoc": {
+      "title": "MasterConfigDoc",
+      "description": "Shared company master pricing configuration (papers, offset machines, finishing rates, add-on presets, and company profile) with optimistic version concurrency control.",
+      "type": "object",
+      "properties": {
+        "companyName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Company display name used in headers and quotations"
+        },
+        "companyAddress": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Company office or workshop address"
+        },
+        "companyPhone": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Company business contact phone"
+        },
+        "companyEmail": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Company business email for quotations"
+        },
+        "defaultLeadTime": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Default production turnaround estimate"
+        },
+        "defaultPaymentTerms": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Default payment terms on quotations"
+        },
+        "papers": {
+          "type": "array",
+          "description": "List of paper grades and plano variants (bounded to max 250 items)"
+        },
+        "machines": {
+          "type": "array",
+          "description": "List of offset printing presses (bounded to max 50 items)"
+        },
+        "finishing": {
+          "type": "object",
+          "description": "Structured map of finishing, lamination, pond, cutting, hotprint, and binding rates"
+        },
+        "addOnPresets": {
+          "type": "array",
+          "description": "List of optional add-on cost items (bounded to max 60 items)"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Monotonically increasing integer version for optimistic concurrency control across devices"
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who initialized the cloud master configuration"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who last published an update"
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the admin who last published an update"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cloud master configuration was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update"
+        }
+      },
+      "required": [
+        "companyName",
+        "companyAddress",
+        "companyPhone",
+        "companyEmail",
+        "defaultLeadTime",
+        "defaultPaymentTerms",
+        "papers",
+        "machines",
+        "finishing",
+        "addOnPresets",
+        "version",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterPresetDoc": {
+      "title": "MasterPresetDoc",
+      "description": "Named snapshot profile of Acuan Harga HPP shared across the team so users can inspect or admins can apply saved rate cards.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable preset name"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional note describing the preset"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Must be true for shared team visibility in list queries"
+        },
+        "config": {
+          "type": "object",
+          "description": "Native map holding the saved MasterPriceConfig snapshot"
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who created this preset"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who last updated this preset"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "name",
+        "note",
+        "isPublic",
+        "config",
+        "createdByUid",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUserDoc": {
+      "title": "AdminUserDoc",
+      "description": "Authorized team editor/admin record granting write permission to shared Acuan Harga.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role string (strictly 'admin')"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display label for the admin"
+        },
+        "grantedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who granted access"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when role was granted"
+        }
+      },
+      "required": ["role", "displayName", "grantedByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/MasterConfigDoc"
+      },
+      "description": "Singleton shared company master price configuration stored at /app_config/master_prices."
+    },
+    "/master_presets/{presetId}": {
+      "schema": {
+        "$ref": "#/entities/MasterPresetDoc"
+      },
+      "description": "Shared saved Acuan Harga HPP preset profiles."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminUserDoc"
+      },
+      "description": "Admin role registry controlling who may publish updates to shared master pricing."
+    }
+  }
+}

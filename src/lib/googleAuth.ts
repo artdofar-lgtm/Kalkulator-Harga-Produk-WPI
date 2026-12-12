@@ -1,19 +1,14 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from './firebase';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets.readonly',
 ];
-
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
   const p = new GoogleAuthProvider();
@@ -27,24 +22,30 @@ function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
 }
 
 let isSigningIn = false;
-// Access token is cached strictly in memory (never in localStorage/sessionStorage).
+// Google Sheets OAuth access token is cached strictly in memory (never in localStorage/sessionStorage).
 let cachedAccessToken: string | null = null;
 
+/**
+ * Tracks the persisted Firebase Auth user (used for Cloud Firestore sync & Admin permissions)
+ * as well as whether an in-memory Google Sheets OAuth access token is available.
+ */
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onSheetsAuthReady?: (user: User, token: string) => void,
+  onSheetsAuthCleared?: () => void,
+  onFirebaseUserChanged?: (user: User | null) => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
+    onFirebaseUserChanged?.(user);
     if (user) {
       if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+        onSheetsAuthReady?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
-        onAuthFailure?.();
+        onSheetsAuthCleared?.();
       }
     } else {
       cachedAccessToken = null;
-      onAuthFailure?.();
+      onSheetsAuthCleared?.();
     }
   });
 };
@@ -53,17 +54,17 @@ export function formatFirebaseAuthError(error: any): string {
   const code = String(error?.code || '');
   switch (code) {
     case 'auth/popup-blocked':
-      return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini, atau gunakan sinkronisasi langsung dengan link Spreadsheet yang dibagikan publik.';
+      return 'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.';
     case 'auth/popup-closed-by-user':
       return 'Jendela login Google ditutup sebelum selesai.';
     case 'auth/cancelled-popup-request':
       return 'Permintaan login sebelumnya dibatalkan. Silakan klik Sign in with Google sekali lagi.';
     case 'auth/unauthorized-domain':
-      return 'Domain aplikasi belum terdaftar di Firebase Auth. Anda tetap bisa menyinkronkan Spreadsheet publik (akses "Siapa saja yang memiliki link dapat melihat") langsung dengan menempelkan link di menu Acuan Harga → Bahan / Kertas.';
+      return 'Domain aplikasi belum terdaftar di Firebase Auth. Silakan buka dari domain aplikasi resmi atau gunakan link Spreadsheet publik.';
     case 'auth/network-request-failed':
       return 'Koneksi internet terputus saat menghubungi Google. Periksa jaringan lalu coba lagi.';
     case 'auth/operation-not-allowed':
-      return 'Metode login Google belum aktif pada proyek Firebase. Gunakan link Spreadsheet publik atau impor CSV di menu Bahan / Kertas.';
+      return 'Metode login Google belum aktif pada proyek Firebase.';
     default:
       return error?.message || 'Gagal masuk dengan akun Google.';
   }
@@ -82,7 +83,7 @@ export const googleSignIn = async (
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
-        'Gagal mendapatkan token akses Google Sheets. Pastikan izin baca Google Sheets dicentang saat login.'
+        'Gagal mendapatkan token akses Google. Pastikan izin akun disetujui saat login.'
       );
     }
     cachedAccessToken = credential.accessToken;
